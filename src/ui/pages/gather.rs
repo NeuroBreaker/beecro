@@ -75,7 +75,7 @@ pub fn build_page(handle: Handle) -> GtkBox {
                 let socket = match saved_socket() { Some(s) => s, None => break };
                 let result = tokio::task::spawn_blocking(move || exec_in_sway(&socket, "wtype -- w")).await;
                 if result.is_err() { break; }
-                if let Some(socket) = saved_socket() { let _ = exec_in_sway(&socket, "beecro --virtual-click"); }
+                if let Some(socket) = saved_socket() { let _ = exec_in_sway(&socket, "beecro --virtual-hold 1000"); }
                 row = row.wrapping_add(1);
                 if row % 3 == 0 {
                     // Briefly step inward before reversing horizontal travel.

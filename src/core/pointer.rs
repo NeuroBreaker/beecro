@@ -12,7 +12,7 @@ impl Dispatch<ZwlrVirtualPointerManagerV1, ()> for State { fn event(_: &mut Self
 impl Dispatch<ZwlrVirtualPointerV1, ()> for State { fn event(_: &mut Self, _: &ZwlrVirtualPointerV1, _: <ZwlrVirtualPointerV1 as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {} }
 impl Dispatch<WlSeat, ()> for State { fn event(_: &mut Self, _: &WlSeat, _: <WlSeat as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {} }
 
-pub fn left_click() -> Result<()> {
+pub fn left_hold(duration_ms: u64) -> Result<()> {
     let conn = Connection::connect_to_env().map_err(|e| anyhow!(e.to_string()))?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| anyhow!(e.to_string()))?;
     let qh = queue.handle();
@@ -22,6 +22,7 @@ pub fn left_click() -> Result<()> {
     // by the launcher. Keep the pointer in its centre before clicking.
     pointer.motion_absolute(0, 960, 540, 1920, 1080);
     pointer.button(0, 272, ButtonState::Pressed);
+    std::thread::sleep(std::time::Duration::from_millis(duration_ms));
     pointer.button(0, 272, ButtonState::Released);
     conn.flush().map_err(|e| anyhow!(e.to_string()))?;
     Ok(())
