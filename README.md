@@ -32,9 +32,10 @@ Install `sway`, `bwrap` and the Nightcap executable, then run Beecro in a
 Wayland session:
 
 1. Press **Connect** to start the nested compositor and the game.
-2. Adjust **Columns**, **Rows**, **Hold** and **Delay** on the Gather page.
-   They describe the field size and how long each W/A/S/D press lasts; tune
-   them to the movement speed of your character.
+2. Adjust **Columns**, **Rows** and **Hold** on the Gather page. They
+   describe the field size and how long each W/A/S/D press lasts; tune them
+   to the movement speed of your character. Keys follow one another without
+   any idle delay.
 3. Press **Start** to begin gathering, **Pause** to stop it, or **Stop** to end
    it completely.
 

@@ -15,12 +15,10 @@ pub struct GatherConfig {
     pub rows: u32,
     /// How long one W/A/S/D key stays pressed.
     pub hold_ms: u64,
-    /// Idle time between two key presses.
-    pub delay_ms: u64,
 }
 
 impl GatherConfig {
-    pub fn new(display: String, cols: u32, rows: u32, hold_ms: u64, delay_ms: u64) -> Self {
+    pub fn new(display: String, cols: u32, rows: u32, hold_ms: u64) -> Self {
         Self {
             display,
             // The navigator needs a rectangle with at least two cells on each
@@ -28,12 +26,11 @@ impl GatherConfig {
             cols: cols.max(2),
             rows: rows.max(2),
             hold_ms: hold_ms.clamp(40, 5_000),
-            delay_ms: delay_ms.clamp(0, 5_000),
         }
     }
 
     /// Returns `Ok(Some(config))` when this process was started as
-    /// `beecro --gather <display> <cols> <rows> <hold_ms> <delay_ms>`.
+    /// `beecro --gather <display> <cols> <rows> <hold_ms>`.
     pub fn from_args() -> Result<Option<Self>> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let Some(position) = args.iter().position(|arg| arg == "--gather") else {
@@ -59,7 +56,6 @@ impl GatherConfig {
             parse(1, "columns")? as u32,
             parse(2, "rows")? as u32,
             parse(3, "hold time")?,
-            parse(4, "delay")?,
         )))
     }
 }

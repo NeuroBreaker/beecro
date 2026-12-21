@@ -7,6 +7,8 @@ use gtk::{
 use std::{
     process::{Child, Command},
     sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
 };
 use crate::core::config::GatherConfig;
 use crate::core::ipc::focus_game;
@@ -46,14 +48,12 @@ pub fn build_page() -> GtkBox {
     let (columns_label, columns) = number_field("Columns", 6.0, 200.0, 1.0);
     let (rows_label, rows) = number_field("Rows", 5.0, 200.0, 1.0);
     let (hold_label, hold) = number_field("Hold (ms)", 320.0, 5_000.0, 40.0);
-    let (delay_label, delay) = number_field("Delay (ms)", 120.0, 5_000.0, 0.0);
 
     let field = GtkBox::new(Vertical, 6);
     for (label, spin) in [
         (&columns_label, &columns),
         (&rows_label, &rows),
         (&hold_label, &hold),
-        (&delay_label, &delay),
     ] {
         let row = GtkBox::new(Horizontal, 12);
         label.set_halign(Start);
@@ -106,7 +106,6 @@ pub fn build_page() -> GtkBox {
             columns.value() as u32,
             rows.value() as u32,
             hold.value() as u64,
-            delay.value() as u64,
         );
         let executable = match std::env::current_exe() {
             Ok(path) => path,
@@ -122,7 +121,6 @@ pub fn build_page() -> GtkBox {
             config.cols.to_string(),
             config.rows.to_string(),
             config.hold_ms.to_string(),
-            config.delay_ms.to_string(),
         ];
         match Command::new(executable).args(args).spawn() {
             Ok(process) => {
@@ -174,9 +172,25 @@ fn number_field(label: &str, value: f64, max: f64, min: f64) -> (Label, SpinButt
     (Label::new(Some(label)), spin)
 }
 
+/// Ask the helper to stop instead of killing it outright: it releases the
+/// pressed key and the mouse button before exiting. Only a helper that ignores
+/// SIGTERM is killed as a last resort.
 fn terminate(slot: &ChildSlot) {
-    if let Some(mut process) = slot.lock().expect("gather child mutex").take() {
-        let _ = process.kill();
-        let _ = process.wait();
+    let Some(mut process) = slot.lock().expect("gather child mutex").take() else {
+        return;
+    };
+
+    // SAFETY: kill() only sends a signal to a known child process id.
+    unsafe { libc::kill(process.id() as libc::pid_t, libc::SIGTERM) };
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        match process.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(_) => break,
+        }
     }
+    let _ = process.kill();
+    let _ = process.wait();
 }

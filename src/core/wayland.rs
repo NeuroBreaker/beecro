@@ -10,6 +10,7 @@ use std::{
     os::fd::AsFd,
     os::unix::fs::DirBuilderExt,
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -137,6 +138,7 @@ pub struct InputBackend {
     pointer: ZwlrVirtualPointerV1,
     keycodes: Keycodes,
     started: Instant,
+    held_key: Option<u32>,
     button_held: bool,
 }
 
@@ -217,6 +219,7 @@ impl InputBackend {
             pointer,
             keycodes,
             started: Instant::now(),
+            held_key: None,
             button_held: false,
         })
     }
@@ -239,8 +242,7 @@ impl InputBackend {
         xkb.saturating_sub(8)
     }
 
-    /// Press the left button once and keep it down. The compositor releases
-    /// it automatically when this client (and therefore the device) goes away.
+    /// Press the left button once and keep it down for the whole gather run.
     pub fn hold_left_button(&mut self) -> Result<()> {
         let time = self.now();
         self.pointer.motion_absolute(time, 960, 540, 1920, 1080);
@@ -251,12 +253,49 @@ impl InputBackend {
         Ok(())
     }
 
-    pub fn tap(&mut self, keycode: u32, hold: Duration) -> Result<()> {
+    pub fn release_left_button(&mut self) -> Result<()> {
+        if self.button_held {
+            let time = self.now();
+            self.pointer.button(time, BTN_LEFT, ButtonState::Released);
+            self.pointer.frame();
+            self.connection
+                .flush()
+                .context("could not release the left button")?;
+            self.button_held = false;
+        }
+        Ok(())
+    }
+
+    /// Release the currently held movement key, if any. Keeping track of the
+    /// pressed key is what makes Pause/Stop leave the game with no stuck input.
+    pub fn release_key(&mut self) -> Result<()> {
+        if let Some(keycode) = self.held_key.take() {
+            self.keyboard.key(self.now(), keycode, 0);
+            self.connection
+                .flush()
+                .context("could not release a movement key")?;
+        }
+        Ok(())
+    }
+
+    pub fn release_all(&mut self) -> Result<()> {
+        self.release_key()?;
+        self.release_left_button()
+    }
+
+    /// Press a key for `hold`, then release it. The wait is split into small
+    /// steps so a pending stop signal releases the key almost immediately.
+    pub fn tap(&mut self, keycode: u32, hold: Duration, stop: &AtomicBool) -> Result<()> {
         self.keyboard.key(self.now(), keycode, 1);
         self.connection.flush().context("could not press a movement key")?;
-        std::thread::sleep(hold);
-        self.keyboard.key(self.now(), keycode, 0);
-        self.connection.flush().context("could not release a movement key")?;
+        self.held_key = Some(keycode);
+
+        let deadline = Instant::now() + hold;
+        while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.release_key()?;
+
         // Keep the event queue alive; the compositor may send seat or keymap
         // events while we are injecting input.
         let _ = self.queue.dispatch_pending(&mut self.state);
@@ -266,12 +305,7 @@ impl InputBackend {
 
 impl Drop for InputBackend {
     fn drop(&mut self) {
-        if self.button_held {
-            let time = self.now();
-            let _ = self.pointer.button(time, BTN_LEFT, ButtonState::Released);
-            let _ = self.pointer.frame();
-            let _ = self.connection.flush();
-        }
+        let _ = self.release_all();
     }
 }
 
