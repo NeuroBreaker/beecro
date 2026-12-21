@@ -66,16 +66,21 @@ pub fn build_page(handle: Handle) -> GtkBox {
             loop {
                 let movement = if direction { "a" } else { "d" };
                 let result = tokio::process::Command::new("wtype")
-                    .args(["-k", movement, "-k", "BTN_LEFT"])
+                    .args(["-k", movement])
                     .output().await;
                 if result.is_err() {
                     break;
                 }
                 sleep(Duration::from_millis(350)).await;
                 let result = tokio::process::Command::new("wtype")
-                    .args(["-k", "w", "-k", "BTN_LEFT"])
+                    .args(["-k", "w"])
                     .output().await;
                 if result.is_err() { break; }
+                // wtype is keyboard-only. If ydotool is available, collect
+                // nearby tokens with a real left-button click as well.
+                let _ = tokio::process::Command::new("ydotool")
+                    .args(["click", "0xC0"])
+                    .output().await;
                 row = row.wrapping_add(1);
                 if row % 3 == 0 {
                     // Briefly step inward before reversing horizontal travel.
