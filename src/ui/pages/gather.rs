@@ -58,6 +58,9 @@ pub fn build_page(handle: Handle) -> GtkBox {
             start_status.set_text("Already gathering");
             return;
         }
+        start_status.set_text("Input backend unavailable");
+        return;
+        /*
         start_status.set_text("Gathering");
         *current = Some(start_handle.spawn(async move {
             // Conservative defaults for a rectangular field. They are expressed
@@ -88,7 +91,7 @@ pub fn build_page(handle: Handle) -> GtkBox {
                 }
                 sleep(Duration::from_millis(350)).await;
             }
-        }));
+        }));*/
     });
 
     let pause_task = Arc::clone(&task);
