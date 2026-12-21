@@ -1,47 +1,103 @@
 use gtk4 as gtk;
 use gtk::prelude::*;
-use gtk::{Button, Box as GtkBox, Orientation::{Horizontal, Vertical}, Align::{Fill, Start, End, Center, Baseline}};
+use gtk::{Button, Box as GtkBox, Label, Orientation::{Horizontal, Vertical}, Align::{Start, End}};
+use std::sync::{Arc, Mutex};
+use tokio::task::JoinHandle;
+use tokio::time::{sleep, Duration};
 use tokio::runtime::Handle;
 
 use crate::core::launch::run_box;
 
 pub fn build_page(handle: Handle) -> GtkBox {
+    let task: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
     let page = GtkBox::builder()
-        .orientation(Horizontal)
+        .orientation(Vertical)
         .spacing(20)
         .halign(Start)
         .valign(End)
+        .margin_top(24)
+        .margin_start(24)
+        .margin_end(24)
+        .margin_bottom(24)
         .vexpand(true)
         .build();
 
+    let status = Label::new(Some("Stopped"));
+    status.set_halign(Start);
+
     let start_btn = Button::builder()
         .label("Start")
-        .margin_top(500)
+        .margin_top(12)
         .build();
-    //start_btn.connect_clicked();
 
     let pause_btn = Button::builder()
         .label("Pause")
-        .margin_top(500)
+        .margin_top(12)
         .build();
-    //pause_btn.connect_clicked();
 
     let stop_btn = Button::builder()
         .label("Stop")
-        .margin_top(500)
+        .margin_top(12)
         .build();
-    //stop_btn.connect_clicked();
     
     let connect_btn = Button::builder()
         .label("Connect")
-        .margin_top(500)
+        .margin_top(12)
         .build();
-    connect_btn.connect_clicked(move |_| start_btn_fn(handle.clone()));
+    let connect_handle = handle.clone();
+    connect_btn.connect_clicked(move |_| start_btn_fn(connect_handle.clone()));
 
-    page.append(&start_btn);
-    page.append(&pause_btn);
-    page.append(&stop_btn);
-    page.append(&connect_btn);
+    let start_task = Arc::clone(&task);
+    let start_status = status.clone();
+    let start_handle = handle.clone();
+    start_btn.connect_clicked(move |_| {
+        let mut current = start_task.lock().expect("gather task mutex");
+        if current.is_some() {
+            start_status.set_text("Already gathering");
+            return;
+        }
+        start_status.set_text("Gathering");
+        *current = Some(start_handle.spawn(async move {
+            let mut direction = false;
+            loop {
+                let movement = if direction { "a" } else { "d" };
+                let result = tokio::process::Command::new("wtype")
+                    .args(["-k", "w", "-k", movement])
+                    .output().await;
+                if result.is_err() {
+                    break;
+                }
+                direction = !direction;
+                sleep(Duration::from_millis(700)).await;
+            }
+        }));
+    });
+
+    let pause_task = Arc::clone(&task);
+    let pause_status = status.clone();
+    pause_btn.connect_clicked(move |_| {
+        if let Some(job) = pause_task.lock().expect("gather task mutex").take() {
+            job.abort();
+            pause_status.set_text("Paused");
+        }
+    });
+
+    let stop_task = Arc::clone(&task);
+    let stop_status = status.clone();
+    stop_btn.connect_clicked(move |_| {
+        if let Some(job) = stop_task.lock().expect("gather task mutex").take() {
+            job.abort();
+        }
+        stop_status.set_text("Stopped");
+    });
+
+    let controls = GtkBox::new(Horizontal, 12);
+    controls.append(&start_btn);
+    controls.append(&pause_btn);
+    controls.append(&stop_btn);
+    controls.append(&connect_btn);
+    page.append(&status);
+    page.append(&controls);
 
     page
 }
