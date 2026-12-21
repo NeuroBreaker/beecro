@@ -24,6 +24,7 @@ pub fn left_hold(duration_ms: u64) -> Result<()> {
     pointer.button(0, 272, ButtonState::Pressed);
     std::thread::sleep(std::time::Duration::from_millis(duration_ms));
     pointer.button(0, 272, ButtonState::Released);
+    pointer.frame();
     conn.flush().map_err(|e| anyhow!(e.to_string()))?;
     Ok(())
 }

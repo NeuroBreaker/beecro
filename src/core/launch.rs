@@ -100,6 +100,10 @@ pub async fn run_box() -> Result<()> {
         let exec_command = format!("exec {MOCKTAIL_CMD}"); // --fps {fps} run {id}
 
         sway_cmd(&mut stream, &exec_command)?;
+        // Keep all nested input directed at the game surface.
+        let _ = Command::new("swaymsg")
+            .args(["-s", &socket, "[app_id=\"mocktail\"]", "focus"])
+            .status();
     }
 
     Ok(())
