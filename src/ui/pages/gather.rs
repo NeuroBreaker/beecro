@@ -58,17 +58,33 @@ pub fn build_page(handle: Handle) -> GtkBox {
         }
         start_status.set_text("Gathering");
         *current = Some(start_handle.spawn(async move {
+            // Conservative defaults for a rectangular field. They are expressed
+            // as short key taps so the loop never relies on the active window
+            // retaining a key-down event after cancellation.
             let mut direction = false;
+            let mut row = 0u8;
             loop {
                 let movement = if direction { "a" } else { "d" };
                 let result = tokio::process::Command::new("wtype")
-                    .args(["-k", "w", "-k", movement])
+                    .args(["-k", movement, "-k", "BTN_LEFT"])
                     .output().await;
                 if result.is_err() {
                     break;
                 }
-                direction = !direction;
-                sleep(Duration::from_millis(700)).await;
+                sleep(Duration::from_millis(350)).await;
+                let result = tokio::process::Command::new("wtype")
+                    .args(["-k", "w", "-k", "BTN_LEFT"])
+                    .output().await;
+                if result.is_err() { break; }
+                row = row.wrapping_add(1);
+                if row % 3 == 0 {
+                    // Briefly step inward before reversing horizontal travel.
+                    let _ = tokio::process::Command::new("wtype")
+                        .args(["-k", if row % 6 == 0 { "s" } else { "w" }])
+                        .output().await;
+                    direction = !direction;
+                }
+                sleep(Duration::from_millis(350)).await;
             }
         }));
     });
