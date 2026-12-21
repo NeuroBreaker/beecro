@@ -68,7 +68,6 @@ pub fn build_page(handle: Handle) -> GtkBox {
             loop {
                 let movement = if direction { "a" } else { "d" };
                 let socket = match saved_socket() { Some(s) => s, None => break };
-                let _ = exec_in_sway(&socket, "swaymsg '[app_id=\"mocktail\"] focus'");
                 let result = tokio::task::spawn_blocking(move || exec_in_sway(&socket, &format!("wtype -- {movement}"))).await;
                 if result.is_err() {
                     break;
