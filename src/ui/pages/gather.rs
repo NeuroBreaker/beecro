@@ -1,20 +1,25 @@
 use gtk4 as gtk;
-use gtk::prelude::*;
-use gtk::{Button, Box as GtkBox, Label, Orientation::{Horizontal, Vertical}, Align::{Start, End}};
-use std::sync::{Arc, Mutex};
-use tokio::task::JoinHandle;
-use tokio::time::{sleep, Duration};
-use tokio::runtime::Handle;
-use std::env;
+use gtk::{
+    Align::{End, Start},
+    Adjustment, Box as GtkBox, Button, Label, Orientation::{Horizontal, Vertical}, SpinButton,
+    glib, prelude::*,
+};
+use std::{
+    process::{Child, Command},
+    sync::{Arc, Mutex},
+};
+use crate::core::config::GatherConfig;
+use crate::core::ipc::focus_game;
+use crate::core::launch::{run_box, saved_display, saved_socket};
 
-use crate::core::launch::{run_box, saved_socket};
-use crate::core::ipc::exec_in_sway;
+type ChildSlot = Arc<Mutex<Option<Child>>>;
 
-pub fn build_page(handle: Handle) -> GtkBox {
-    let task: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+pub fn build_page() -> GtkBox {
+    let child: ChildSlot = Arc::new(Mutex::new(None));
+
     let page = GtkBox::builder()
         .orientation(Vertical)
-        .spacing(20)
+        .spacing(16)
         .halign(Start)
         .valign(End)
         .margin_top(24)
@@ -27,107 +32,151 @@ pub fn build_page(handle: Handle) -> GtkBox {
     let status = Label::new(Some("Stopped"));
     status.set_halign(Start);
 
-    let start_btn = Button::builder()
-        .label("Start")
-        .margin_top(12)
-        .build();
-
-    let pause_btn = Button::builder()
-        .label("Pause")
-        .margin_top(12)
-        .build();
-
-    let stop_btn = Button::builder()
-        .label("Stop")
-        .margin_top(12)
-        .build();
-    
-    let connect_btn = Button::builder()
-        .label("Connect")
-        .margin_top(12)
-        .build();
-    let connect_handle = handle.clone();
-    connect_btn.connect_clicked(move |_| start_btn_fn(connect_handle.clone()));
-
-    let start_task = Arc::clone(&task);
-    let start_status = status.clone();
-    let start_handle = handle.clone();
-    start_btn.connect_clicked(move |_| {
-        let mut current = start_task.lock().expect("gather task mutex");
-        if current.is_some() {
-            start_status.set_text("Already gathering");
-            return;
-        }
-        start_status.set_text("Input backend unavailable");
-        return;
-        /*
-        start_status.set_text("Gathering");
-        *current = Some(start_handle.spawn(async move {
-            // Conservative defaults for a rectangular field. They are expressed
-            // as short key taps so the loop never relies on the active window
-            // retaining a key-down event after cancellation.
-            let mut direction = false;
-            let mut row = 0u8;
-            loop {
-                let movement = if direction { "a" } else { "d" };
-                let socket = match saved_socket() { Some(s) => s, None => break };
-                let result = tokio::task::spawn_blocking(move || exec_in_sway(&socket, &format!("wtype -- {movement}"))).await;
-                if result.is_err() {
-                    break;
-                }
-                sleep(Duration::from_millis(350)).await;
-                let socket = match saved_socket() { Some(s) => s, None => break };
-                let result = tokio::task::spawn_blocking(move || exec_in_sway(&socket, "wtype -- w")).await;
-                if result.is_err() { break; }
-                // Pointer injection is disabled for now. Nightcap crashes on
-                // zwlr_virtual_pointer events in this nested compositor.
-                row = row.wrapping_add(1);
-                if row % 3 == 0 {
-                    // Briefly step inward before reversing horizontal travel.
-                    let socket = match saved_socket() { Some(s) => s, None => break };
-                    let key = if row % 6 == 0 { "s" } else { "w" };
-                    let _ = tokio::task::spawn_blocking(move || exec_in_sway(&socket, &format!("wtype -- {key}"))).await;
-                    direction = !direction;
-                }
-                sleep(Duration::from_millis(350)).await;
-            }
-        }));*/
-    });
-
-    let pause_task = Arc::clone(&task);
-    let pause_status = status.clone();
-    pause_btn.connect_clicked(move |_| {
-        if let Some(job) = pause_task.lock().expect("gather task mutex").take() {
-            job.abort();
-            pause_status.set_text("Paused");
-        }
-    });
-
-    let stop_task = Arc::clone(&task);
-    let stop_status = status.clone();
-    stop_btn.connect_clicked(move |_| {
-        if let Some(job) = stop_task.lock().expect("gather task mutex").take() {
-            job.abort();
-        }
-        stop_status.set_text("Stopped");
-    });
+    let start_btn = Button::with_label("Start");
+    let pause_btn = Button::with_label("Pause");
+    let stop_btn = Button::with_label("Stop");
+    let connect_btn = Button::with_label("Connect");
 
     let controls = GtkBox::new(Horizontal, 12);
     controls.append(&start_btn);
     controls.append(&pause_btn);
     controls.append(&stop_btn);
     controls.append(&connect_btn);
+
+    let (columns_label, columns) = number_field("Columns", 6.0, 200.0, 1.0);
+    let (rows_label, rows) = number_field("Rows", 5.0, 200.0, 1.0);
+    let (hold_label, hold) = number_field("Hold (ms)", 320.0, 5_000.0, 40.0);
+    let (delay_label, delay) = number_field("Delay (ms)", 120.0, 5_000.0, 0.0);
+
+    let field = GtkBox::new(Vertical, 6);
+    for (label, spin) in [
+        (&columns_label, &columns),
+        (&rows_label, &rows),
+        (&hold_label, &hold),
+        (&delay_label, &delay),
+    ] {
+        let row = GtkBox::new(Horizontal, 12);
+        label.set_halign(Start);
+        spin.set_halign(End);
+        row.append(label);
+        row.append(spin);
+        field.append(&row);
+    }
+
+    // Connect launches the nested compositor and the game inside it.
+    let connect_status = status.clone();
+    connect_btn.connect_clicked(move |_| {
+        let status = connect_status.clone();
+        status.set_text("Connecting...");
+        // Local spawn keeps the GTK label on the main thread while the async
+        // launcher runs on the Tokio runtime entered by `#[tokio::main]`.
+        glib::spawn_future_local(async move {
+            match run_box().await {
+                Ok(()) => status.set_text("Connected"),
+                Err(error) => {
+                    eprintln!("failed to launch the nested compositor: {error:#}");
+                    status.set_text("Connect failed");
+                }
+            }
+        });
+    });
+
+    // Start spawns a separate helper process. It connects to the nested
+    // Wayland display directly, so neither GTK nor the main process have to
+    // know anything about virtual devices.
+    let start_child = Arc::clone(&child);
+    let start_status = status.clone();
+    start_btn.connect_clicked(move |_| {
+        let mut slot = start_child.lock().expect("gather child mutex");
+        if slot.is_some() {
+            start_status.set_text("Already gathering");
+            return;
+        }
+
+        let (Some(display), Some(socket)) = (saved_display(), saved_socket()) else {
+            start_status.set_text("Connect first");
+            return;
+        };
+        // Make sure the injected events land on the game, not on another
+        // window of the nested session.
+        focus_game(&socket);
+
+        let config = GatherConfig::new(
+            display,
+            columns.value() as u32,
+            rows.value() as u32,
+            hold.value() as u64,
+            delay.value() as u64,
+        );
+        let executable = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(error) => {
+                start_status.set_text(&format!("No executable: {error}"));
+                return;
+            }
+        };
+
+        let args = vec![
+            "--gather".to_owned(),
+            config.display.clone(),
+            config.cols.to_string(),
+            config.rows.to_string(),
+            config.hold_ms.to_string(),
+            config.delay_ms.to_string(),
+        ];
+        match Command::new(executable).args(args).spawn() {
+            Ok(process) => {
+                *slot = Some(process);
+                start_status.set_text("Gathering");
+            }
+            Err(error) => start_status.set_text(&format!("Failed: {error}")),
+        }
+    });
+
+    let pause_child = Arc::clone(&child);
+    let pause_status = status.clone();
+    pause_btn.connect_clicked(move |_| {
+        terminate(&pause_child);
+        pause_status.set_text("Paused");
+    });
+
+    let stop_child = Arc::clone(&child);
+    let stop_status = status.clone();
+    stop_btn.connect_clicked(move |_| {
+        terminate(&stop_child);
+        stop_status.set_text("Stopped");
+    });
+
+    // Reflect an unexpected helper exit (for example a lost Wayland socket).
+    let watch_child = Arc::clone(&child);
+    let watch_status = status.clone();
+    glib::timeout_add_local(std::time::Duration::from_millis(700), move || {
+        let mut slot = watch_child.lock().expect("gather child mutex");
+        if let Some(process) = slot.as_mut() {
+            if let Ok(Some(_)) = process.try_wait() {
+                *slot = None;
+                watch_status.set_text("Helper exited");
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+
     page.append(&status);
     page.append(&controls);
-
+    page.append(&field);
     page
 }
 
-fn start_btn_fn(handle: Handle) {
-    handle.spawn(async move {
-        let result = run_box().await;
-        if let Err(e) = result {
-            eprintln!("Failed to launch: {}", e);
-        }
-    });
+fn number_field(label: &str, value: f64, max: f64, min: f64) -> (Label, SpinButton) {
+    let adjustment = Adjustment::new(value, min, max, 1.0, 1.0, 0.0);
+    let spin = SpinButton::new(Some(&adjustment), 0.0, 0);
+    spin.set_width_request(90);
+    (Label::new(Some(label)), spin)
+}
+
+fn terminate(slot: &ChildSlot) {
+    if let Some(mut process) = slot.lock().expect("gather child mutex").take() {
+        let _ = process.kill();
+        let _ = process.wait();
+    }
 }

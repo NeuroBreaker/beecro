@@ -1,5 +1,7 @@
-pub mod launch;
+pub mod config;
 pub mod env;
+pub mod gather;
 pub mod ipc;
-pub mod profile;
-pub mod pointer;
+pub mod launch;
+pub mod navigate;
+pub mod wayland;

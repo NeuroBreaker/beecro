@@ -1,16 +1,21 @@
 use std::{
-    os::unix::fs::{FileTypeExt, DirBuilderExt},
+    collections::HashSet,
+    fs,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, FileTypeExt},
     path::{Path, PathBuf},
-    process::{Stdio, Command},
-    io::Write, fs, 
+    process::{Command, Stdio},
 };
-use tokio::time::{Duration, sleep, timeout};
 use anyhow::{Context, Result, anyhow};
+use tokio::time::{Duration, sleep, timeout};
 
 use super::env::{runtime_dir, uid};
-use super::ipc::{SWAY_SOCKETS, connect_ipc, sway_cmd};
+use super::ipc::{SWAY_SOCKETS, connect_ipc, focus_game, sway_cmd};
 
-const SWAY_CONF: &str = "./resources/sway.conf";
+const SWAY_CONF: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/resources/sway.conf");
+
+/// The game is launched in a bubblewrap sandbox so it cannot touch the real
+/// session, but it shares the nested compositor's Wayland socket.
 pub const MOCKTAIL_CMD: &str = concat!(
     r#"bwrap --bind / / --dev-bind /dev /dev --ro-bind /sys /sys"#,
     r#" --bind /run /run --proc /proc --unshare-pid"#,
@@ -48,28 +53,34 @@ fn state_file() -> Result<PathBuf> {
     Ok(state_dir()?.join("sway.sock"))
 }
 
-pub fn saved_socket() -> Option<String> {
-    let s = fs::read_to_string(state_file().ok()?).ok()?;
-    let s = s.trim();
-
-    if s.is_empty() {
-        None
-    } else {
-        Some(s.to_owned())
-    }
+fn display_file() -> Result<PathBuf> {
+    Ok(state_dir()?.join("wayland.display"))
 }
 
-fn save_socket(socket: &str) -> Result<()> {
-    let path = state_file()?;
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, socket)?;
-    fs::rename(tmp, path)?;
+fn read_state(path: &Path) -> Option<String> {
+    let value = fs::read_to_string(path).ok()?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn save_state(path: &Path, value: &str) -> Result<()> {
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, value)?;
+    fs::rename(temporary, path)?;
     Ok(())
+}
+
+pub fn saved_socket() -> Option<String> {
+    read_state(&state_file().ok()?)
+}
+
+pub fn saved_display() -> Option<String> {
+    read_state(&display_file().ok()?)
 }
 
 fn is_alive(socket: &str) -> bool {
     if !fs::metadata(socket)
-        .map(|m| m.file_type().is_socket())
+        .map(|metadata| metadata.file_type().is_socket())
         .unwrap_or(false)
     {
         return false;
@@ -80,42 +91,62 @@ fn is_alive(socket: &str) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map(|s| s.success())
+        .map(|status| status.success())
         .unwrap_or(false)
 }
 
-pub async fn run_box() -> Result<()> {
-    let (socket, spawned_by_us) = match saved_socket() {
-        Some(sock) if is_alive(&sock) => (sock, false),
-        Some(_) => {
-            let _ = fs::remove_file(state_file()?);
-            (spawn_sway().await?, true)
+fn game_running(socket: &str) -> bool {
+    Command::new("swaymsg")
+        .args(["-s", socket, "-t", "get_tree"])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).contains("mocktail"))
+        .unwrap_or(false)
+}
+
+fn wayland_sockets() -> Result<HashSet<String>> {
+    let mut sockets = HashSet::new();
+    for entry in fs::read_dir(runtime_dir()?)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("wayland-")
+            && entry
+                .file_type()
+                .map(|kind| kind.is_socket())
+                .unwrap_or(false)
+        {
+            sockets.insert(name);
         }
-        None => (spawn_sway().await?, true)
+    }
+    Ok(sockets)
+}
+
+/// Make sure a nested Sway with the game is running and remember both its IPC
+/// socket and its Wayland display name (the helper needs the latter).
+pub async fn run_box() -> Result<()> {
+    let (socket, _display, spawned) = match (saved_socket(), saved_display()) {
+        (Some(socket), Some(display)) if is_alive(&socket) => (socket, display, false),
+        _ => {
+            let _ = fs::remove_file(state_file()?);
+            let _ = fs::remove_file(display_file()?);
+            let (socket, display) = spawn_sway().await?;
+            (socket, display, true)
+        }
     };
 
-    if spawned_by_us {
-        save_socket(&socket)?;
+    if spawned || !game_running(&socket) {
         let mut stream = connect_ipc(&socket)?;
-        let exec_command = format!("exec {MOCKTAIL_CMD}"); // --fps {fps} run {id}
-
-        sway_cmd(&mut stream, &exec_command)?;
-        // Keep all nested input directed at the game surface.
-        let _ = Command::new("swaymsg")
-            .args(["-s", &socket, "[app_id=\"mocktail\"]", "focus"])
-            .status();
+        sway_cmd(&mut stream, &format!("exec {MOCKTAIL_CMD}"))?;
+        // Give the game a moment to map its window, then direct all virtual
+        // input towards it.
+        sleep(Duration::from_millis(600)).await;
+        focus_game(&socket);
     }
 
     Ok(())
 }
 
-pub async fn spawn_sway() -> Result<String> {
-    //if !super::env::has_bin("sway") {
-    //    return Err(anyhow!("install sway for macro (arch linux: sudo pacman -S sway)"));
-    //}
-
-    let rt_dir = runtime_dir()?;
-    let user_uid = uid()?;
+pub async fn spawn_sway() -> Result<(String, String)> {
+    let before = wayland_sockets()?;
     let _ = fs::remove_file(SWAY_SOCKETS);
 
     let mut sway = Command::new("sway")
@@ -128,29 +159,41 @@ pub async fn spawn_sway() -> Result<String> {
         .context("failed to launch sway")?;
 
     let pid = sway.id();
-    let socket = format!("{rt_dir}/sway-ipc.{user_uid}.{pid}.sock");
+    let socket = format!(
+        "{}/sway-ipc.{}.{}.sock",
+        runtime_dir()?,
+        uid()?,
+        pid
+    );
     let socket_path = Path::new(&socket);
-    let wait_result = timeout(Duration::from_secs(5), async {
+
+    timeout(Duration::from_secs(5), async {
         loop {
             if let Some(status) = sway.try_wait()? {
-                return Err(anyhow!("Sway failed to start: {}", status));
+                return Err(anyhow!("Sway failed to start: {status}"));
             }
-
             if socket_path.exists() {
                 return Ok(());
             }
             sleep(Duration::from_millis(50)).await;
         }
     })
-    .await;
+    .await
+    .context("timed out waiting for Sway")??;
 
-    match wait_result {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => {
-            eprintln!("Sway error: {}", e)
-        }
-        Err(e) => eprintln!("{}", e),
-    }
+    // wlroots chooses the first free wayland-N name. Diffing the runtime
+    // directory tells us exactly which display this Sway instance owns.
+    let after = wayland_sockets()?;
+    let created: Vec<&String> = after.difference(&before).collect();
+    let display = created
+        .first()
+        .cloned()
+        .cloned()
+        .or_else(|| after.iter().next().cloned())
+        .context("nested Sway did not create a Wayland socket")?;
+
+    save_state(&state_file()?, &socket)?;
+    save_state(&display_file()?, &display)?;
 
     let mut file = fs::OpenOptions::new()
         .create(true)
@@ -158,5 +201,5 @@ pub async fn spawn_sway() -> Result<String> {
         .open(SWAY_SOCKETS)?;
     writeln!(file, "{socket}")?;
 
-    Ok(socket)
+    Ok((socket, display))
 }

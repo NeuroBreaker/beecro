@@ -1,19 +1,22 @@
 use gtk4::glib;
 
-mod ui;
 mod core;
-
-use ui::app;
-
+mod ui;
 
 #[tokio::main]
 async fn main() -> glib::ExitCode {
-    let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|arg| arg == "--virtual-hold") {
-        let duration = args.iter().position(|arg| arg == "--virtual-hold")
-            .and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(900);
-        let _ = core::pointer::left_hold(duration);
-        return glib::ExitCode::SUCCESS;
+    match core::config::GatherConfig::from_args() {
+        Ok(Some(config)) => match core::gather::run(config) {
+            Ok(()) => glib::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("gather failed: {error:#}");
+                glib::ExitCode::FAILURE
+            }
+        },
+        Ok(None) => ui::app::run(),
+        Err(error) => {
+            eprintln!("invalid arguments: {error:#}");
+            glib::ExitCode::FAILURE
+        }
     }
-    app::run()
 }

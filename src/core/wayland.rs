@@ -1,0 +1,298 @@
+//! Raw Wayland input injection.
+//!
+//! Both input devices are created inside the nested compositor that hosts the
+//! game. Because the compositor routes virtual input exactly like real input,
+//! the game receives it even when it is not the focused window of the outer
+//! session — that is what makes the macro work in the background.
+
+use std::{
+    fs::File,
+    os::fd::AsFd,
+    os::unix::fs::DirBuilderExt,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_pointer::ButtonState, wl_registry, wl_seat::WlSeat},
+};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+    zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+};
+use wayland_protocols_wlr::virtual_pointer::v1::client::{
+    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
+    zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+};
+use xkbcommon::xkb;
+
+use super::env::runtime_dir;
+use super::navigate::MovementKey;
+
+const BTN_LEFT: u32 = 0x110;
+
+#[derive(Default)]
+struct InputState {
+    seat: Option<WlSeat>,
+    keyboard_manager: Option<ZwpVirtualKeyboardManagerV1>,
+    pointer_manager: Option<ZwlrVirtualPointerManagerV1>,
+}
+
+macro_rules! ignore_events {
+    ($interface:ty) => {
+        impl Dispatch<$interface, ()> for InputState {
+            fn event(
+                _: &mut Self,
+                _: &$interface,
+                _: <$interface as Proxy>::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+            }
+        }
+    };
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for InputState {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+ignore_events!(WlSeat);
+ignore_events!(ZwpVirtualKeyboardManagerV1);
+ignore_events!(ZwpVirtualKeyboardV1);
+ignore_events!(ZwlrVirtualPointerManagerV1);
+ignore_events!(ZwlrVirtualPointerV1);
+
+/// XKB keycodes looked up from a standard US layout. The virtual keyboard
+/// sends exactly these keycodes, so the compositor never has to translate
+/// between evdev and XKB numbering.
+#[derive(Clone, Copy)]
+struct Keycodes {
+    w: u32,
+    a: u32,
+    s: u32,
+    d: u32,
+}
+
+fn standard_keymap() -> Result<(String, Keycodes)> {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_ENVIRONMENT_NAMES);
+    let keymap = xkb::Keymap::new_from_names(
+        &context,
+        "evdev",
+        "pc105",
+        "us",
+        "",
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .ok_or_else(|| anyhow!("could not compile a US XKB keymap"))?;
+
+    let target = [
+        ('w', xkb::Keysym::from_char('w')),
+        ('a', xkb::Keysym::from_char('a')),
+        ('s', xkb::Keysym::from_char('s')),
+        ('d', xkb::Keysym::from_char('d')),
+    ];
+    let mut found = [None; 4];
+    let state = xkb::State::new(&keymap);
+
+    for raw in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
+        let symbols = state.key_get_syms(xkb::Keycode::new(raw));
+        for (index, (_, keysym)) in target.iter().enumerate() {
+            if found[index].is_none() && symbols.contains(keysym) {
+                found[index] = Some(raw);
+            }
+        }
+    }
+
+    let mut codes = found.into_iter().flatten();
+    let keycodes = Keycodes {
+        w: codes.next().context("keymap has no W key")?,
+        a: codes.next().context("keymap has no A key")?,
+        s: codes.next().context("keymap has no S key")?,
+        d: codes.next().context("keymap has no D key")?,
+    };
+
+    let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+    Ok((text, keycodes))
+}
+
+pub struct InputBackend {
+    state: InputState,
+    connection: Connection,
+    queue: EventQueue<InputState>,
+    keyboard: ZwpVirtualKeyboardV1,
+    pointer: ZwlrVirtualPointerV1,
+    keycodes: Keycodes,
+    started: Instant,
+    button_held: bool,
+}
+
+impl InputBackend {
+    /// Connect to `WAYLAND_DISPLAY` of the current process and create one
+    /// virtual keyboard and one virtual pointer on its seat.
+    pub fn connect() -> Result<Self> {
+        let connection = Connection::connect_to_env()
+            .map_err(|error| anyhow!("could not connect to the nested Wayland display: {error}"))?;
+        let (globals, mut queue) = registry_queue_init::<InputState>(&connection)
+            .map_err(|error| anyhow!("could not read Wayland globals: {error}"))?;
+        let handle = queue.handle();
+        let mut state = InputState::default();
+
+        let seat = globals
+            .bind::<WlSeat, _, _>(&handle, 1..=7, ())
+            .map_err(|error| anyhow!("compositor has no seat: {error}"))?;
+        let keyboard_manager = globals
+            .bind::<ZwpVirtualKeyboardManagerV1, _, _>(&handle, 1..=1, ())
+            .map_err(|error| anyhow!("compositor has no virtual keyboard protocol: {error}"))?;
+        let pointer_manager = globals
+            .bind::<ZwlrVirtualPointerManagerV1, _, _>(&handle, 1..=2, ())
+            .map_err(|error| anyhow!("compositor has no virtual pointer protocol: {error}"))?;
+
+        state.seat = Some(seat);
+        state.keyboard_manager = Some(keyboard_manager);
+        state.pointer_manager = Some(pointer_manager);
+        queue
+            .roundtrip(&mut state)
+            .context("Wayland handshake failed")?;
+
+        let seat = state
+            .seat
+            .clone()
+            .context("seat was not announced by the compositor")?;
+        let keyboard_manager = state
+            .keyboard_manager
+            .clone()
+            .context("virtual keyboard manager was not announced")?;
+        let pointer_manager = state
+            .pointer_manager
+            .clone()
+            .context("virtual pointer manager was not announced")?;
+
+        let keyboard = keyboard_manager.create_virtual_keyboard(&seat, &handle, ());
+        let pointer = pointer_manager.create_virtual_pointer(Some(&seat), &handle, ());
+        queue
+            .roundtrip(&mut state)
+            .context("virtual device creation failed")?;
+
+        let (keymap_text, keycodes) = standard_keymap()?;
+        let keymap_path = Path::new(&runtime_dir()?)
+            .join("beecro")
+            .join("keymap.xkb");
+        if let Some(parent) = keymap_path.parent() {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(parent)?;
+        }
+        std::fs::write(&keymap_path, keymap_text.as_bytes())
+            .with_context(|| format!("could not write {}", keymap_path.display()))?;
+        let keymap_file = File::open(&keymap_path)
+            .with_context(|| format!("could not open {}", keymap_path.display()))?;
+
+        keyboard.keymap(
+            xkb::KEYMAP_FORMAT_TEXT_V1,
+            keymap_file.as_fd(),
+            keymap_text.len() as u32,
+        );
+        connection.flush().context("could not send the keymap")?;
+
+        Ok(Self {
+            state,
+            connection,
+            queue,
+            keyboard,
+            pointer,
+            keycodes,
+            started: Instant::now(),
+            button_held: false,
+        })
+    }
+
+    /// Monotonic, non-zero millisecond timestamp shared by both devices.
+    fn now(&self) -> u32 {
+        (self.started.elapsed().as_millis() as u32).saturating_add(1)
+    }
+
+    /// XKB keycodes start at 8 while the input protocol uses evdev keycodes.
+    /// wlroots adds that offset when it forwards a virtual key event, so the
+    /// value sent on the wire has to be the XKB keycode minus eight.
+    pub fn keycode(&self, key: MovementKey) -> u32 {
+        let xkb = match key {
+            MovementKey::W => self.keycodes.w,
+            MovementKey::A => self.keycodes.a,
+            MovementKey::S => self.keycodes.s,
+            MovementKey::D => self.keycodes.d,
+        };
+        xkb.saturating_sub(8)
+    }
+
+    /// Press the left button once and keep it down. The compositor releases
+    /// it automatically when this client (and therefore the device) goes away.
+    pub fn hold_left_button(&mut self) -> Result<()> {
+        let time = self.now();
+        self.pointer.motion_absolute(time, 960, 540, 1920, 1080);
+        self.pointer.button(time, BTN_LEFT, ButtonState::Pressed);
+        self.pointer.frame();
+        self.connection.flush().context("could not press the left button")?;
+        self.button_held = true;
+        Ok(())
+    }
+
+    pub fn tap(&mut self, keycode: u32, hold: Duration) -> Result<()> {
+        self.keyboard.key(self.now(), keycode, 1);
+        self.connection.flush().context("could not press a movement key")?;
+        std::thread::sleep(hold);
+        self.keyboard.key(self.now(), keycode, 0);
+        self.connection.flush().context("could not release a movement key")?;
+        // Keep the event queue alive; the compositor may send seat or keymap
+        // events while we are injecting input.
+        let _ = self.queue.dispatch_pending(&mut self.state);
+        Ok(())
+    }
+}
+
+impl Drop for InputBackend {
+    fn drop(&mut self) {
+        if self.button_held {
+            let time = self.now();
+            let _ = self.pointer.button(time, BTN_LEFT, ButtonState::Released);
+            let _ = self.pointer.frame();
+            let _ = self.connection.flush();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::standard_keymap;
+
+    #[test]
+    fn keymap_uses_standard_keycodes() {
+        let (text, codes) = standard_keymap().expect("US keymap should compile");
+        assert!(text.contains("xkb_keymap"));
+        assert_eq!((codes.w, codes.a, codes.s, codes.d), (25, 38, 39, 40));
+        // wlroots shifts virtual key events by the XKB keycode offset.
+        assert_eq!(
+            (
+                codes.w.saturating_sub(8),
+                codes.a.saturating_sub(8),
+                codes.s.saturating_sub(8),
+                codes.d.saturating_sub(8),
+            ),
+            (17, 30, 31, 32)
+        );
+    }
+}

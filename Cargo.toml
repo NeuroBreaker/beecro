@@ -6,9 +6,8 @@ edition = "2024"
 [dependencies]
 gtk4 = { version = "0.11.5" }
 tokio = { version = "1.54.2", features = [ "macros", "rt-multi-thread", "process", "time" ] }
-async-channel = { version = "2.5.0" }
-swayipc-async = { version = "3.0.0" }
 wayland-client = { version = "0.31.15" }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
-evdev = { version = "0.13.2" }
 anyhow = "1.0.105"
+xkbcommon = "0.9.0"
+wayland-protocols-misc = { version = "0.3.11", features = ["client"] }
