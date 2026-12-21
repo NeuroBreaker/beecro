@@ -48,7 +48,7 @@ fn state_file() -> Result<PathBuf> {
     Ok(state_dir()?.join("sway.sock"))
 }
 
-fn read_saved_socket() -> Option<String> {
+pub fn saved_socket() -> Option<String> {
     let s = fs::read_to_string(state_file().ok()?).ok()?;
     let s = s.trim();
 
@@ -85,7 +85,7 @@ fn is_alive(socket: &str) -> bool {
 }
 
 pub async fn run_box() -> Result<()> {
-    let (socket, spawned_by_us) = match read_saved_socket() {
+    let (socket, spawned_by_us) = match saved_socket() {
         Some(sock) if is_alive(&sock) => (sock, false),
         Some(_) => {
             let _ = fs::remove_file(state_file()?);

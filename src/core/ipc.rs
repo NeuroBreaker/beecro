@@ -32,6 +32,12 @@ pub fn connect_ipc(socket: &str) -> Result<UnixStream> {
         .map_err(|err| anyhow!("Failed to connect to {socket}: {err}"))
 }
 
+pub fn exec_in_sway(socket: &str, command: &str) -> Result<()> {
+    std::process::Command::new("swaymsg")
+        .args(["-s", socket, "exec", "--", "sh", "-c", command])
+        .status()?.success().then_some(()).ok_or_else(|| anyhow!("nested sway rejected input command"))
+}
+
 //pub async fn game_window(ipc: &mut Connection) -> Result<Option<Node>> {
 //    let mut tree = ipc.get_tree().await?;
 //

@@ -6,8 +6,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, Duration};
 use tokio::runtime::Handle;
 
-use crate::core::launch::run_box;
-use crate::core::pointer::left_click;
+use crate::core::launch::{run_box, saved_socket};
+use crate::core::ipc::exec_in_sway;
 
 pub fn build_page(handle: Handle) -> GtkBox {
     let task: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
@@ -66,18 +66,16 @@ pub fn build_page(handle: Handle) -> GtkBox {
             let mut row = 0u8;
             loop {
                 let movement = if direction { "a" } else { "d" };
-                let result = tokio::process::Command::new("wtype")
-                    .args(["-k", movement])
-                    .output().await;
+                let socket = match saved_socket() { Some(s) => s, None => break };
+                let result = tokio::task::spawn_blocking(move || exec_in_sway(&socket, &format!("wtype -k {movement}"))).await;
                 if result.is_err() {
                     break;
                 }
                 sleep(Duration::from_millis(350)).await;
-                let result = tokio::process::Command::new("wtype")
-                    .args(["-k", "w"])
-                    .output().await;
+                let socket = match saved_socket() { Some(s) => s, None => break };
+                let result = tokio::task::spawn_blocking(move || exec_in_sway(&socket, "wtype -k w")).await;
                 if result.is_err() { break; }
-                let _ = tokio::task::spawn_blocking(left_click).await;
+                if let Some(socket) = saved_socket() { let _ = exec_in_sway(&socket, "beecro --virtual-click"); }
                 row = row.wrapping_add(1);
                 if row % 3 == 0 {
                     // Briefly step inward before reversing horizontal travel.
