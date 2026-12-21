@@ -1,0 +1,25 @@
+use anyhow::{anyhow, Result};
+use wayland_client::{globals::{registry_queue_init, GlobalListContents}, Connection, Dispatch, Proxy, QueueHandle};
+use wayland_client::protocol::{wl_registry, wl_seat::WlSeat, wl_pointer::ButtonState};
+use wayland_protocols_wlr::virtual_pointer::v1::client::{
+    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
+    zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+};
+
+#[derive(Default)] struct State { manager: Option<ZwlrVirtualPointerManagerV1>, seat: Option<WlSeat> }
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State { fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {} }
+impl Dispatch<ZwlrVirtualPointerManagerV1, ()> for State { fn event(_: &mut Self, _: &ZwlrVirtualPointerManagerV1, _: <ZwlrVirtualPointerManagerV1 as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {} }
+impl Dispatch<ZwlrVirtualPointerV1, ()> for State { fn event(_: &mut Self, _: &ZwlrVirtualPointerV1, _: <ZwlrVirtualPointerV1 as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {} }
+impl Dispatch<WlSeat, ()> for State { fn event(_: &mut Self, _: &WlSeat, _: <WlSeat as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {} }
+
+pub fn left_click() -> Result<()> {
+    let conn = Connection::connect_to_env().map_err(|e| anyhow!(e.to_string()))?;
+    let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| anyhow!(e.to_string()))?;
+    let qh = queue.handle();
+    let manager = globals.bind::<ZwlrVirtualPointerManagerV1, _, _>(&qh, 1..=2, ()).map_err(|e| anyhow!(e.to_string()))?;
+    let pointer = manager.create_virtual_pointer(None, &qh, ());
+    pointer.button(0, 272, ButtonState::Pressed);
+    pointer.button(0, 272, ButtonState::Released);
+    conn.flush().map_err(|e| anyhow!(e.to_string()))?;
+    Ok(())
+}

@@ -7,6 +7,7 @@ use tokio::time::{sleep, Duration};
 use tokio::runtime::Handle;
 
 use crate::core::launch::run_box;
+use crate::core::pointer::left_click;
 
 pub fn build_page(handle: Handle) -> GtkBox {
     let task: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
@@ -76,11 +77,7 @@ pub fn build_page(handle: Handle) -> GtkBox {
                     .args(["-k", "w"])
                     .output().await;
                 if result.is_err() { break; }
-                // wtype is keyboard-only. If ydotool is available, collect
-                // nearby tokens with a real left-button click as well.
-                let _ = tokio::process::Command::new("ydotool")
-                    .args(["click", "0xC0"])
-                    .output().await;
+                let _ = tokio::task::spawn_blocking(left_click).await;
                 row = row.wrapping_add(1);
                 if row % 3 == 0 {
                     // Briefly step inward before reversing horizontal travel.
