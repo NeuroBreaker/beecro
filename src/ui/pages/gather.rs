@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, Duration};
 use tokio::runtime::Handle;
+use std::env;
 
 use crate::core::launch::{run_box, saved_socket};
 use crate::core::ipc::exec_in_sway;
@@ -76,7 +77,12 @@ pub fn build_page(handle: Handle) -> GtkBox {
                 let socket = match saved_socket() { Some(s) => s, None => break };
                 let result = tokio::task::spawn_blocking(move || exec_in_sway(&socket, "wtype -- w")).await;
                 if result.is_err() { break; }
-                if let Some(socket) = saved_socket() { let _ = exec_in_sway(&socket, "beecro --virtual-hold 1000"); }
+                if let Some(socket) = saved_socket() {
+                    if let Ok(exe) = env::current_exe() {
+                        let command = format!("{} --virtual-hold 1000", exe.display());
+                        let _ = exec_in_sway(&socket, &command);
+                    }
+                }
                 row = row.wrapping_add(1);
                 if row % 3 == 0 {
                     // Briefly step inward before reversing horizontal travel.
