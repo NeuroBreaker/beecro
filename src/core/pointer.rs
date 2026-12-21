@@ -18,8 +18,9 @@ pub fn left_hold(duration_ms: u64) -> Result<()> {
     let qh = queue.handle();
     let manager = globals.bind::<ZwlrVirtualPointerManagerV1, _, _>(&qh, 1..=2, ()).map_err(|e| anyhow!(e.to_string()))?;
     let pointer = manager.create_virtual_pointer(None, &qh, ());
-    let timestamp = std::time::Instant::now()
-        .elapsed().as_millis().min(u32::MAX as u128) as u32;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default()
+        .as_millis().min(u32::MAX as u128) as u32;
     // The nested Sway instance is intentionally fixed to a 1920x1080 canvas
     // by the launcher. Keep the pointer in its centre before clicking.
     pointer.motion_absolute(timestamp, 960, 540, 1920, 1080);
