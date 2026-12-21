@@ -1,8 +1,11 @@
-use gtk::{Application, ApplicationWindow, Button, glib, prelude::*};
 use gtk4 as gtk;
+use gtk::{
+    Align::Fill, Application, ApplicationWindow, Box as GtkBox, Orientation::Vertical,
+    Stack, StackSwitcher, glib, prelude::*,
+};
 use tokio::runtime::Handle;
 
-use crate::core::launch::run_box;
+use crate::ui::pages::{gather, settings};
 
 const APP_ID: &str = "io.github.beecro";
 
@@ -23,24 +26,29 @@ fn build_ui(app: &Application, handle: Handle) {
         .title("Beecro - advanced macro for BSS")
         .build();
 
-    let btn_margin = 300;
-    let button = Button::builder()
-        .label("Start")
-        .margin_top(btn_margin)
-        .margin_bottom(btn_margin)
-        .margin_start(btn_margin)
-        .margin_end(btn_margin)
+    let stack = Stack::builder().visible(true).build();
+
+    let gather_page = gather::build_page(handle);
+    let settings_page = settings::build_page();
+
+    stack.add_titled(&gather_page, None, "Gather");
+    stack.add_titled(&settings_page, None, "Settings");
+
+    let stack_switcher = StackSwitcher::builder().stack(&stack).build();
+
+    let main_box = GtkBox::builder()
+        .orientation(Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .halign(Fill)
+        .valign(Fill)
+        .css_name(".box")
         .build();
 
-    button.connect_clicked(move |_| {
-        handle.spawn(async move {
-            let result = run_box().await;
-            if let Err(e) = result {
-                eprintln!("Failed to launch: {}", e);
-            }
-        });
-    });
-    window.set_child(Some(&button));
+    main_box.append(&stack_switcher);
+    main_box.append(&stack);
+
+    window.set_child(Some(&main_box));
 
     window.present();
 }

@@ -11,7 +11,29 @@ use super::env::{runtime_dir, uid};
 use super::ipc::{SWAY_SOCKETS, connect_ipc, sway_cmd};
 
 const SWAY_CONF: &str = "./resources/sway.conf";
-const MOCKTAIL_CMD: &str = r#"bwrap --bind / / --dev-bind /dev /dev --ro-bind /sys /sys --bind /run /run --proc /proc --unshare-pid --tmpfs /tmp --tmpfs "$XDG_RUNTIME_DIR" --setenv SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS 0 --setenv MOCKTAIL_ENGINE_PUMP_REST sleep --setenv MOCKTAIL_SMALL_TEXTURE_UPSCALE 1 --setenv MOCKTAIL_ETC2_ENCODE_BUDGET 0 --setenv MALLOC_ARENA_MAX 2 --bind "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" --setenv SDL_VIDEODRIVER wayland --setenv GDK_BACKEND wayland dbus-run-session -- mocktail"#;
+pub const MOCKTAIL_CMD: &str = concat!(
+    r#"bwrap --bind / / --dev-bind /dev /dev --ro-bind /sys /sys"#,
+    r#" --bind /run /run --proc /proc --unshare-pid"#,
+    r#" --tmpfs /tmp --tmpfs "$XDG_RUNTIME_DIR""#,
+
+    r#" --dir "$XDG_RUNTIME_DIR/pulse""#,
+    r#" --bind "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY""#,
+    r#" --bind "$XDG_RUNTIME_DIR/pipewire-0" "$XDG_RUNTIME_DIR/pipewire-0""#,
+    r#" --bind "$XDG_RUNTIME_DIR/pulse/native" "$XDG_RUNTIME_DIR/pulse/native""#,
+    r#" --bind "$XDG_RUNTIME_DIR/bus" "$XDG_RUNTIME_DIR/bus""#,
+
+    r#" --setenv SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS 0"#,
+    r#" --setenv MOCKTAIL_ENGINE_PUMP_REST sleep"#,
+    r#" --setenv MOCKTAIL_SMALL_TEXTURE_UPSCALE 1"#,
+    r#" --setenv MOCKTAIL_ETC2_ENCODE_BUDGET 0"#,
+    r#" --setenv MALLOC_ARENA_MAX 2"#,
+    r#" --setenv PIPEWIRE_REMOTE pipewire-0"#,
+    r#" --setenv PULSE_SERVER unix:"$XDG_RUNTIME_DIR/pulse/native""#,
+    r#" --setenv DBUS_SESSION_BUS_ADDRESS unix:path="$XDG_RUNTIME_DIR/bus""#,
+    r#" --setenv SDL_VIDEODRIVER wayland --setenv GDK_BACKEND wayland"#,
+
+    r#" mocktail"#,
+);
 
 fn state_dir() -> Result<PathBuf> {
     let dir = Path::new(&runtime_dir()?).join("beecro");
@@ -75,7 +97,9 @@ pub async fn run_box() -> Result<()> {
     if spawned_by_us {
         save_socket(&socket)?;
         let mut stream = connect_ipc(&socket)?;
-        sway_cmd(&mut stream, MOCKTAIL_CMD)?;
+        let exec_command = format!("exec {MOCKTAIL_CMD}"); // --fps {fps} run {id}
+
+        sway_cmd(&mut stream, &exec_command)?;
     }
 
     Ok(())
@@ -129,11 +153,6 @@ pub async fn spawn_sway() -> Result<String> {
         .append(true)
         .open(SWAY_SOCKETS)?;
     writeln!(file, "{socket}")?;
-
-    let mut stream = connect_ipc(&socket)?;
-    let exec_command = format!("exec {MOCKTAIL_CMD}"); // --fps {fps} run {id}
-    sway_cmd(&mut stream, &exec_command)?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
 
     Ok(socket)
 }
