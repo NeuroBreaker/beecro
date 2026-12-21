@@ -67,13 +67,13 @@ pub fn build_page(handle: Handle) -> GtkBox {
             loop {
                 let movement = if direction { "a" } else { "d" };
                 let socket = match saved_socket() { Some(s) => s, None => break };
-                let result = tokio::task::spawn_blocking(move || exec_in_sway(&socket, &format!("wtype -k {movement}"))).await;
+                let result = tokio::task::spawn_blocking(move || exec_in_sway(&socket, &format!("wtype -- {movement}"))).await;
                 if result.is_err() {
                     break;
                 }
                 sleep(Duration::from_millis(350)).await;
                 let socket = match saved_socket() { Some(s) => s, None => break };
-                let result = tokio::task::spawn_blocking(move || exec_in_sway(&socket, "wtype -k w")).await;
+                let result = tokio::task::spawn_blocking(move || exec_in_sway(&socket, "wtype -- w")).await;
                 if result.is_err() { break; }
                 if let Some(socket) = saved_socket() { let _ = exec_in_sway(&socket, "beecro --virtual-click"); }
                 row = row.wrapping_add(1);
