@@ -79,9 +79,9 @@ pub fn build_page(handle: Handle) -> GtkBox {
                 row = row.wrapping_add(1);
                 if row % 3 == 0 {
                     // Briefly step inward before reversing horizontal travel.
-                    let _ = tokio::process::Command::new("wtype")
-                        .args(["-k", if row % 6 == 0 { "s" } else { "w" }])
-                        .output().await;
+                    let socket = match saved_socket() { Some(s) => s, None => break };
+                    let key = if row % 6 == 0 { "s" } else { "w" };
+                    let _ = tokio::task::spawn_blocking(move || exec_in_sway(&socket, &format!("wtype -- {key}"))).await;
                     direction = !direction;
                 }
                 sleep(Duration::from_millis(350)).await;

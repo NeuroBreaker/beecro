@@ -18,6 +18,9 @@ pub fn left_click() -> Result<()> {
     let qh = queue.handle();
     let manager = globals.bind::<ZwlrVirtualPointerManagerV1, _, _>(&qh, 1..=2, ()).map_err(|e| anyhow!(e.to_string()))?;
     let pointer = manager.create_virtual_pointer(None, &qh, ());
+    // The nested Sway instance is intentionally fixed to a 1920x1080 canvas
+    // by the launcher. Keep the pointer in its centre before clicking.
+    pointer.motion_absolute(0, 960, 540, 1920, 1080);
     pointer.button(0, 272, ButtonState::Pressed);
     pointer.button(0, 272, ButtonState::Released);
     conn.flush().map_err(|e| anyhow!(e.to_string()))?;
