@@ -16,7 +16,22 @@ use crate::core::launch::{run_box, saved_display, saved_socket};
 
 type ChildSlot = Arc<Mutex<Option<Child>>>;
 
-pub fn build_page() -> GtkBox {
+/// Keeps the helper process alive for as long as the application runs.
+///
+/// Even a full Stop only pauses it: terminating the helper destroys its
+/// virtual devices and forces the compositor to install a new keymap in the
+/// game on the next Start, which can crash Nightcap.
+pub struct GatherSession {
+    child: ChildSlot,
+}
+
+impl Drop for GatherSession {
+    fn drop(&mut self) {
+        terminate(&self.child);
+    }
+}
+
+pub fn build_page() -> (GtkBox, GatherSession) {
     let child: ChildSlot = Arc::new(Mutex::new(None));
 
     let page = GtkBox::builder()
@@ -88,8 +103,11 @@ pub fn build_page() -> GtkBox {
     let start_status = status.clone();
     start_btn.connect_clicked(move |_| {
         let mut slot = start_child.lock().expect("gather child mutex");
-        if slot.is_some() {
-            start_status.set_text("Already gathering");
+        if let Some(process) = slot.as_ref() {
+            // The helper is still alive (possibly paused). Resuming it keeps
+            // its virtual devices — and the game's keymap — untouched.
+            signal(process, libc::SIGUSR2);
+            start_status.set_text("Gathering");
             return;
         }
 
@@ -134,14 +152,23 @@ pub fn build_page() -> GtkBox {
     let pause_child = Arc::clone(&child);
     let pause_status = status.clone();
     pause_btn.connect_clicked(move |_| {
-        terminate(&pause_child);
-        pause_status.set_text("Paused");
+        let slot = pause_child.lock().expect("gather child mutex");
+        match slot.as_ref() {
+            Some(process) => {
+                signal(process, libc::SIGUSR1);
+                pause_status.set_text("Paused");
+            }
+            None => pause_status.set_text("Not gathering"),
+        }
     });
 
     let stop_child = Arc::clone(&child);
     let stop_status = status.clone();
     stop_btn.connect_clicked(move |_| {
-        terminate(&stop_child);
+        let slot = stop_child.lock().expect("gather child mutex");
+        if let Some(process) = slot.as_ref() {
+            signal(process, libc::SIGUSR1);
+        }
         stop_status.set_text("Stopped");
     });
 
@@ -162,7 +189,7 @@ pub fn build_page() -> GtkBox {
     page.append(&status);
     page.append(&controls);
     page.append(&field);
-    page
+    (page, GatherSession { child })
 }
 
 fn number_field(label: &str, value: f64, max: f64, min: f64) -> (Label, SpinButton) {
@@ -170,6 +197,11 @@ fn number_field(label: &str, value: f64, max: f64, min: f64) -> (Label, SpinButt
     let spin = SpinButton::new(Some(&adjustment), 0.0, 0);
     spin.set_width_request(90);
     (Label::new(Some(label)), spin)
+}
+
+fn signal(process: &Child, signal: libc::c_int) {
+    // SAFETY: kill() only sends a signal to a known child process id.
+    unsafe { libc::kill(process.id() as libc::pid_t, signal) };
 }
 
 /// Ask the helper to stop instead of killing it outright: it releases the
@@ -180,8 +212,7 @@ fn terminate(slot: &ChildSlot) {
         return;
     };
 
-    // SAFETY: kill() only sends a signal to a known child process id.
-    unsafe { libc::kill(process.id() as libc::pid_t, libc::SIGTERM) };
+    signal(&process, libc::SIGTERM);
 
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {

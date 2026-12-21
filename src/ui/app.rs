@@ -1,3 +1,5 @@
+use std::{cell::RefCell, rc::Rc};
+
 use gtk4 as gtk;
 use gtk::{
     Align::Fill, Application, ApplicationWindow, Box as GtkBox, Orientation::Vertical,
@@ -24,8 +26,18 @@ fn build_ui(app: &Application) {
 
     let stack = Stack::builder().visible(true).build();
 
-    stack.add_titled(&gather::build_page(), None, "Gather");
+    let (gather_page, gather_session) = gather::build_page();
+    stack.add_titled(&gather_page, None, "Gather");
     stack.add_titled(&settings::build_page(), None, "Settings");
+
+    // The gather helper outlives Pause and Stop. Shut it down only when the
+    // application really exits, so no stale virtual devices remain in Sway.
+    let session = Rc::new(RefCell::new(Some(gather_session)));
+    app.connect_shutdown(move |_| {
+        if let Some(session) = session.borrow_mut().take() {
+            drop(session);
+        }
+    });
 
     let stack_switcher = StackSwitcher::builder().stack(&stack).build();
 

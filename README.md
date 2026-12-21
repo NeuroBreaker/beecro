@@ -11,9 +11,10 @@ inside a bubblewrap sandbox on that compositor and injects input with the
 Because all input goes to the nested compositor — not to the desktop session —
 the game keeps gathering while you use your real desktop for something else.
 
-The gather helper is a standalone process (`beecro --gather ...`). Stopping or
-pausing the macro kills it; the compositor then destroys its virtual devices,
-which releases every key and the mouse button.
+The gather helper is a standalone process (`beecro --gather ...`). Pause and
+Stop only tell it to release the pressed key and the mouse button — the helper
+and its virtual devices stay alive until the application exits. This avoids
+reinstalling the keymap in Nightcap on every Start, which could crash the game.
 
 ## Gather pattern
 
@@ -36,8 +37,8 @@ Wayland session:
    describe the field size and how long each W/A/S/D press lasts; tune them
    to the movement speed of your character. Keys follow one another without
    any idle delay.
-3. Press **Start** to begin gathering, **Pause** to stop it, or **Stop** to end
-   it completely.
+3. Press **Start** to begin gathering, **Pause** or **Stop** to release the
+   input. Both can be resumed with **Start** without restarting the helper.
 
 The field is intentionally a fixed, bounded pattern: Beecro does not inspect
 the game screen or make AI decisions.

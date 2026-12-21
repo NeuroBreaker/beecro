@@ -10,7 +10,6 @@ use std::{
     os::fd::AsFd,
     os::unix::fs::DirBuilderExt,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -283,15 +282,19 @@ impl InputBackend {
         self.release_left_button()
     }
 
+    pub fn button_held(&self) -> bool {
+        self.button_held
+    }
+
     /// Press a key for `hold`, then release it. The wait is split into small
-    /// steps so a pending stop signal releases the key almost immediately.
-    pub fn tap(&mut self, keycode: u32, hold: Duration, stop: &AtomicBool) -> Result<()> {
+    /// steps so pause/stop release the key almost immediately.
+    pub fn tap(&mut self, keycode: u32, hold: Duration, interrupted: impl Fn() -> bool) -> Result<()> {
         self.keyboard.key(self.now(), keycode, 1);
         self.connection.flush().context("could not press a movement key")?;
         self.held_key = Some(keycode);
 
         let deadline = Instant::now() + hold;
-        while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
+        while Instant::now() < deadline && !interrupted() {
             std::thread::sleep(Duration::from_millis(5));
         }
         self.release_key()?;
