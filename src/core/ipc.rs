@@ -34,7 +34,7 @@ pub fn connect_ipc(socket: &str) -> Result<UnixStream> {
 
 pub fn exec_in_sway(socket: &str, command: &str) -> Result<()> {
     std::process::Command::new("swaymsg")
-        .args(["-s", socket, "exec", "--", "sh", "-c", command])
+        .args(["-s", socket, "exec", "--", command])
         .status()?.success().then_some(()).ok_or_else(|| anyhow!("nested sway rejected input command"))
 }
 

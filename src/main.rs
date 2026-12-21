@@ -8,8 +8,10 @@ use ui::app;
 
 #[tokio::main]
 async fn main() -> glib::ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("--virtual-hold") {
-        let duration = std::env::args().nth(2).and_then(|v| v.parse().ok()).unwrap_or(900);
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--virtual-hold") {
+        let duration = args.iter().position(|arg| arg == "--virtual-hold")
+            .and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(900);
         let _ = core::pointer::left_hold(duration);
         return glib::ExitCode::SUCCESS;
     }
