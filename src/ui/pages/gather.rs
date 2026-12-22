@@ -12,7 +12,9 @@ use gtk::{
 };
 use gtk4 as gtk;
 use std::{
+    cell::Cell,
     process::{Child, Command, Stdio},
+    rc::Rc,
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -40,7 +42,7 @@ impl Drop for GatherSession {
     }
 }
 
-pub fn build_page() -> (GtkBox, GatherSession) {
+pub fn build_page(base_speed: Rc<Cell<f64>>) -> (GtkBox, GatherSession) {
     let child: ChildSlot = Arc::new(Mutex::new(None));
 
     let page = GtkBox::builder()
@@ -71,7 +73,6 @@ pub fn build_page() -> (GtkBox, GatherSession) {
 
     let (columns_label, columns) = number_field("Columns", 6.0, 200.0, 1.0);
     let (rows_label, rows) = number_field("Rows", 5.0, 200.0, 1.0);
-    let (hold_label, hold) = number_field("Hold (ms)", 143.0, 5_000.0, 40.0);
     let (hive_label, hive_slot) = number_field_step("Hive slot", 6.0, 1.0, 6.0, 1.0);
     let (full_label, full_percent) = number_field_step("Full at (%)", 100.0, 1.0, 100.0, 1.0);
     let (ocr_interval_label, ocr_interval) =
@@ -94,11 +95,7 @@ pub fn build_page() -> (GtkBox, GatherSession) {
     pattern_row.append(&pattern);
 
     let field = GtkBox::new(Vertical, 6);
-    for (label, spin) in [
-        (&columns_label, &columns),
-        (&rows_label, &rows),
-        (&hold_label, &hold),
-    ] {
+    for (label, spin) in [(&columns_label, &columns), (&rows_label, &rows)] {
         let row = GtkBox::new(Horizontal, 12);
         label.set_halign(Start);
         spin.set_halign(End);
@@ -144,6 +141,7 @@ pub fn build_page() -> (GtkBox, GatherSession) {
     // know anything about virtual devices.
     let start_child = Arc::clone(&child);
     let start_status = status.clone();
+    let base_speed_for_start = Rc::clone(&base_speed);
     start_btn.connect_clicked(move |_| {
         let kind = pattern
             .active_id()
@@ -153,7 +151,7 @@ pub fn build_page() -> (GtkBox, GatherSession) {
             String::new(),
             columns.value() as u32,
             rows.value() as u32,
-            hold.value() as u64,
+            base_speed_for_start.get(),
             kind,
         )
         .with_hive_slot(hive_slot.value() as u32)

@@ -14,6 +14,7 @@ use signal_hook::{
     flag::register,
 };
 
+use super::buffs::SpeedMonitor;
 use super::config::GatherConfig;
 use super::navigate::MovementKey;
 use super::ocr::{self, Pollen};
@@ -102,10 +103,11 @@ pub fn run(config: GatherConfig) -> Result<()> {
     let mut input = InputBackend::connect().context("could not start input backend")?;
     let mut ocr = OcrMonitor::spawn(config.display.clone());
     ocr.configure(&config);
+    let mut speed = SpeedMonitor::spawn(config.display.clone(), config.base_speed);
+    speed.configure(config.base_speed);
 
     let mut pattern_iter = PatternIter::new(config.pattern, 6);
     let mut runner = PathRunner::new(config.cols, config.rows);
-    let mut milliseconds_per_tile = config.hold_ms;
     let mut ocr_armed = true;
     // Both a fresh Start and Start after Stop respawn and travel to Pine Tree
     // Field before running the selected pattern.
@@ -117,6 +119,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
         if idle.load(Ordering::Relaxed) {
             input.release_all()?;
             ocr.deactivate();
+            speed.set_active(false);
             thread::sleep(Duration::from_millis(10));
             continue;
         }
@@ -129,15 +132,12 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 ocr_armed = true;
             }
             if rebuild {
-                reset_gather_route(
-                    &config,
-                    &mut pattern_iter,
-                    &mut runner,
-                    &mut milliseconds_per_tile,
-                );
+                reset_gather_route(&config, &mut pattern_iter, &mut runner);
                 announce(&config);
             }
             ocr.configure(&config);
+            speed.configure(config.base_speed);
+            speed.set_active(true);
         }
 
         // A full backpack starts the respawn + travel sequence, and Pause in
@@ -150,17 +150,13 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 &mut ocr,
                 &mut ocr_armed,
                 &config,
+                &speed,
                 &stop,
                 &idle,
             )? {
                 TransitionResult::Completed => {
                     pending_transition = false;
-                    reset_gather_route(
-                        &config,
-                        &mut pattern_iter,
-                        &mut runner,
-                        &mut milliseconds_per_tile,
-                    );
+                    reset_gather_route(&config, &mut pattern_iter, &mut runner);
                     if config.ocr_enabled {
                         ocr.activate();
                     }
@@ -201,8 +197,6 @@ pub fn run(config: GatherConfig) -> Result<()> {
 
         let step = runner.plan(pattern_iter.next().expect("patterns repeat forever"));
         let keycodes = input.keycodes(&step.keys);
-        let duration =
-            Duration::from_millis((step.tiles * milliseconds_per_tile as f32).max(1.0) as u64);
 
         let mut full_pollen = None;
         {
@@ -216,7 +210,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 }
                 false
             };
-            input.walk(&keycodes, duration, &mut poll)?;
+            input.walk_tiles(&keycodes, step.tiles, || speed.speed(), &mut poll)?;
         }
 
         if let Some(pollen) = full_pollen {
@@ -239,12 +233,12 @@ pub fn run(config: GatherConfig) -> Result<()> {
 
 fn announce(config: &GatherConfig) {
     eprintln!(
-        "gathering on {}: {}x{} field, {} pattern, {} ms per tile",
+        "gathering on {}: {}x{} field, {} pattern, base speed {:.2} studs/s",
         config.display,
         config.cols,
         config.rows,
         config.pattern.label(),
-        config.hold_ms
+        config.base_speed
     );
 }
 
@@ -252,11 +246,9 @@ fn reset_gather_route(
     config: &GatherConfig,
     pattern_iter: &mut PatternIter,
     runner: &mut PathRunner,
-    milliseconds_per_tile: &mut u64,
 ) {
     *pattern_iter = PatternIter::new(config.pattern, 6);
     *runner = PathRunner::new(config.cols, config.rows);
-    *milliseconds_per_tile = config.hold_ms;
 }
 
 fn log_full_backpack(pollen: Pollen) {
@@ -288,10 +280,6 @@ fn wait_interrupted(duration: Duration, interrupted: &impl Fn() -> bool) -> bool
     }
 }
 
-fn tile_duration(tiles: f32, hold_ms: u64) -> Duration {
-    Duration::from_millis((tiles * hold_ms as f32).max(1.0) as u64)
-}
-
 fn cannon_visible(display: &str) -> bool {
     ocr::red_cannon_visible(display).unwrap_or(false)
 }
@@ -302,6 +290,7 @@ fn cannon_visible(display: &str) -> bool {
 fn run_to_cannon(
     input: &mut InputBackend,
     config: &GatherConfig,
+    speed: &SpeedMonitor,
     interrupted: &impl Fn() -> bool,
 ) -> Result<bool> {
     let right = input.keycodes(&[MovementKey::D]);
@@ -319,11 +308,13 @@ fn run_to_cannon(
             return Ok(false);
         }
         input.release_some(&[space])?;
-        if wait_interrupted(tile_duration(2.0, config.hold_ms), interrupted) {
+        input.wait_tiles(2.0, || speed.speed(), interrupted)?;
+        if interrupted() {
             return Ok(false);
         }
         input.press_keys(&[forward[0]])?;
-        if wait_interrupted(tile_duration(1.5, config.hold_ms), interrupted) {
+        input.wait_tiles(1.5, || speed.speed(), interrupted)?;
+        if interrupted() {
             return Ok(false);
         }
         input.release_some(&[forward[0]])?;
@@ -358,7 +349,7 @@ fn run_to_cannon(
         if cannon_visible(&config.display) {
             return Ok(true);
         }
-        input.walk(&left, tile_duration(1.5, config.hold_ms), interrupted)?;
+        input.walk_tiles(&left, 1.5, || speed.speed(), interrupted)?;
         if interrupted() {
             return Ok(false);
         }
@@ -415,6 +406,7 @@ fn run_respawn_and_travel(
     ocr: &mut OcrMonitor,
     ocr_armed: &mut bool,
     config: &GatherConfig,
+    speed: &SpeedMonitor,
     stop: &AtomicBool,
     idle: &AtomicBool,
 ) -> Result<TransitionResult> {
@@ -444,8 +436,7 @@ fn run_respawn_and_travel(
         match action {
             TravelAction::Walk { keys, tiles } => {
                 let keycodes = input.keycodes(keys);
-                let duration = tile_duration(tiles, config.hold_ms);
-                input.walk(&keycodes, duration, &interrupted)?;
+                input.walk_tiles(&keycodes, tiles, || speed.speed(), &interrupted)?;
             }
             TravelAction::ConvertPollen => {
                 if !input.tap_key(TapKey::E, CONVERT_KEY_HOLD, interrupted)? {
@@ -456,7 +447,7 @@ fn run_respawn_and_travel(
                 }
             }
             TravelAction::GoToCannon => {
-                if !run_to_cannon(input, config, &interrupted)? {
+                if !run_to_cannon(input, config, speed, &interrupted)? {
                     input.release_all()?;
                     return Ok(TransitionResult::Interrupted);
                 }

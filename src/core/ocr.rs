@@ -167,13 +167,13 @@ fn parse_number(chars: &[char]) -> Option<u64> {
 }
 
 /// A binary PPM (`P6`) image borrowed from a byte buffer.
-struct Ppm<'a> {
-    width: usize,
-    height: usize,
-    pixels: &'a [u8],
+pub(crate) struct Ppm<'a> {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) pixels: &'a [u8],
 }
 
-fn parse_ppm(bytes: &[u8]) -> Result<Ppm<'_>> {
+pub(crate) fn parse_ppm(bytes: &[u8]) -> Result<Ppm<'_>> {
     let mut position = 0;
     let magic = next_ppm_token(bytes, &mut position).context("PPM is missing its magic")?;
     if magic != b"P6" {
@@ -406,7 +406,7 @@ pub fn capture_pollen(display: &str) -> Result<Pollen> {
     ))
 }
 
-fn capture_screen(display: &str) -> Result<Vec<u8>> {
+pub(crate) fn capture_screen(display: &str) -> Result<Vec<u8>> {
     let mut command = Command::new("grim");
     command
         .args(["-t", "ppm", "-"])

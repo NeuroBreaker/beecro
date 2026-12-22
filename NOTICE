@@ -13,6 +13,8 @@ Natro Macro is distributed under the GNU General Public License v3.0
 (GPL-3.0). The pattern definitions and route structure in this project are a
 derivative of Natro Macro's patterns/*.ahk files, paths/gtf-pinetree.ahk and
 the movement/reset helpers in submacros/natro_macro.ahk (including
-nm_gotoRamp, nm_gotoCannon, nm_Reset and nm_convert) and the red-cannon
-template from nm_image_assets/general/redcannon.png. When redistributing this
+nm_gotoRamp, nm_gotoCannon, nm_Reset and nm_convert), the speed-buff
+detection templates and movement-speed formula from lib/Walk.ahk (including
+buff_characters), and the red-cannon template from
+nm_image_assets/general/redcannon.png. When redistributing this
 project or a derivative work, comply with the GPL-3.0 license terms.

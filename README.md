@@ -22,8 +22,8 @@ crash the game.
 The movement routes are adapted from [Natro Macro](https://github.com/NatroTeam/NatroMacro)
 (GPL-3.0) `patterns/*.ahk`. A route is a sequence of legs: which keys to hold
 and how far to walk. Distances are expressed in tiles (Natro uses 4 studs = 1
-tile); **Hold (ms)** is the time needed to walk one tile, so a leg of N tiles
-holds its keys for N × Hold. Diagonal legs hold two keys at once.
+tile); the helper converts them to time using the live movement speed. Diagonal
+legs hold two keys at once.
 
 Available patterns:
 
@@ -34,9 +34,12 @@ Available patterns:
 - **Fork** — parallel forward/back strokes with tight sideways steps.
 - **Stationary** — Beecro-specific: holds the left mouse button without moving.
 
-The default **Hold (ms)** is 143 ms: one tile is four studs and the standard
-BSS walk speed is 28 studs/s (4 / 28 ≈ 0.143 s). Tune it if your character has
-a different movement speed.
+On the **Settings** page enter your **Base BSS speed (studs/s)** — the BSS
+Settings movement speed without temporary buffs (default 28). Every 200 ms the
+helper reads the buff bar with `grim` and applies Natro Macro's speed
+correction to Haste stacks, Coconut Haste, Bear Morph, Haste+, Oil and Super
+Smoothie, so walking time adapts when buffs appear or expire. The buff-bar
+detection expects a 1920-wide BSS HUD (Display Scale 100%) and Shift Lock off.
 
 The character starts in the middle of the configured field after arriving from
 the respawn route. If a leg would cross an edge, its keys are mirrored and the
@@ -80,8 +83,7 @@ When the backpack reaches the threshold, the helper:
 4. walks forward 5 tiles and right `9.2 × HiveSlot − 4` tiles from the hive to
    the cannon ramp, jumps up to the cannon until its red prompt is detected,
    then enters and fires the cannon towards **Pine Tree Field** (Natro Macro
-   Cannon branch for `gtf-pinetree.ahk`; tile distances scale with
-   **Hold (ms)**);
+   Cannon branch for `gtf-pinetree.ahk`);
 5. re-presses the left mouse button, resets the gather route and continues the
    configured pattern from the centre of the field.
 
@@ -107,10 +109,10 @@ Install `sway`, `bwrap` and the Nightcap executable, then run Beecro in a
 Wayland session:
 
 1. Press **Connect** to start the nested compositor and the game.
-2. Adjust **Columns**, **Rows**, **Hold**, **Pattern**, **Hive slot** and the
-   OCR options on the Gather page. **Columns** and **Rows** describe the field
-   size, **Hold** is the time per tile — tune it to the movement speed of your
-   character. Keys follow one another without any idle delay.
+2. On the **Settings** page enter the base BSS movement speed (without
+   temporary buffs). On the Gather page adjust **Columns**, **Rows**,
+   **Pattern**, **Hive slot** and the OCR options. **Columns** and **Rows**
+   describe the field size. Keys follow one another without any idle delay.
 3. Press **Start** to respawn, travel to Pine Tree Field and begin gathering;
    use **Pause** or **Stop** to release the input. **Pause** keeps the current
    route position, while **Stop** resets it and makes the next **Start**
@@ -121,17 +123,18 @@ Wayland session:
 The helper can also be started directly from the command line:
 
 ```
-beecro --gather <WAYLAND_DISPLAY> <columns> <rows> <hold_ms> <pattern> \
+beecro --gather <WAYLAND_DISPLAY> <columns> <rows> <base_speed> <pattern> \
        [hive_slot] [ocr_interval_ms] [full_percent] [on|off]
 ```
 
-For example, `beecro --gather wayland-1 6 5 143 Snake 6 5000 100 off` disables
-OCR, while the shorter `beecro --gather wayland-1 6 5 143 Snake` enables it
-with the defaults (hive slot 6, OCR every 5000 ms, full at 100%).
+For example, `beecro --gather wayland-1 6 5 32.2 Snake 6 5000 100 off`
+disables OCR, while the shorter `beecro --gather wayland-1 6 5 32.2 Snake`
+enables it with the defaults (hive slot 6, OCR every 5000 ms, full at 100%).
 
-The movement patterns are bounded to the configured field. The only screen
-inspection is the OCR reading of the Pollen counter; no automated game
-decisions are made beyond the configured full-backpack reset/travel.
+The movement patterns are bounded to the configured field. Screen inspection
+is limited to reading the Pollen counter, the top-left speed-buff strip and the
+cannon prompt; no automated game decisions are made beyond movement timing,
+the configured full-backpack reset and travel.
 
 ## Credits and license
 

@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gtk::{
     Align::Fill, Application, ApplicationWindow, Box as GtkBox, Orientation::Vertical, Stack,
@@ -26,9 +29,14 @@ fn build_ui(app: &Application) {
 
     let stack = Stack::builder().visible(true).build();
 
-    let (gather_page, gather_session) = gather::build_page();
+    let base_speed = Rc::new(Cell::new(crate::core::config::DEFAULT_BASE_SPEED));
+    let (gather_page, gather_session) = gather::build_page(Rc::clone(&base_speed));
     stack.add_titled(&gather_page, None, "Gather");
-    stack.add_titled(&settings::build_page(), None, "Settings");
+    stack.add_titled(
+        &settings::build_page(Rc::clone(&base_speed)),
+        None,
+        "Settings",
+    );
 
     // The gather helper outlives Pause and Stop. Shut it down only when the
     // application really exits, so no stale virtual devices remain in Sway.

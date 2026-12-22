@@ -411,12 +411,14 @@ impl InputBackend {
         Ok(!interrupted())
     }
 
-    /// Press all keys of one path leg, hold them for `duration`, then release
-    /// them. Diagonal legs hold two keys at once, like the Natro patterns do.
-    pub fn walk(
+    /// Hold `keys` until the character has covered `tiles`, integrating the
+    /// live movement speed so Haste and other buffs change the hold time
+    /// dynamically. Diagonal legs hold two keys at once.
+    pub fn walk_tiles(
         &mut self,
         keys: &[u32],
-        duration: Duration,
+        tiles: f32,
+        speed: impl Fn() -> f64,
         mut interrupted: impl FnMut() -> bool,
     ) -> Result<()> {
         self.release_keys()?;
@@ -426,16 +428,42 @@ impl InputBackend {
         for keycode in keys {
             self.keyboard.key(self.now(), *keycode, 1);
         }
-        self.connection
-            .flush()
-            .context("could not press movement keys")?;
-        self.held_keys.extend_from_slice(keys);
-
-        let deadline = Instant::now() + duration;
-        while Instant::now() < deadline && !interrupted() {
-            std::thread::sleep(Duration::from_millis(5));
+        if !keys.is_empty() {
+            self.connection
+                .flush()
+                .context("could not press movement keys")?;
+            self.held_keys.extend_from_slice(keys);
         }
+
+        self.wait_tiles(tiles, speed, &mut interrupted)?;
         self.release_keys()?;
+        Ok(())
+    }
+
+    /// Wait while the held keys carry the character for `tiles`, updating the
+    /// remaining distance from the current effective speed.
+    pub fn wait_tiles(
+        &mut self,
+        tiles: f32,
+        speed: impl Fn() -> f64,
+        mut interrupted: impl FnMut() -> bool,
+    ) -> Result<()> {
+        let mut remaining = tiles.max(0.0) as f64 * 4.0;
+        let mut last = Instant::now();
+        while remaining > 0.0 {
+            if interrupted() {
+                break;
+            }
+            let now = Instant::now();
+            let current = speed().max(0.1);
+            remaining -= current * now.duration_since(last).as_secs_f64();
+            last = now;
+            if remaining <= 0.0 {
+                break;
+            }
+            let sleep_ms = ((remaining / current) * 1000.0).clamp(1.0, 5.0) as u64;
+            std::thread::sleep(Duration::from_millis(sleep_ms));
+        }
 
         // Keep the event queue alive; the compositor may send seat or keymap
         // events while we are injecting input.
