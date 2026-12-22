@@ -322,6 +322,61 @@ pub fn prepare_pollen_ppm(input: &[u8], threshold: u8) -> Result<Vec<u8>> {
     Ok(prepared)
 }
 
+const RED_CANNON_WIDTH: usize = 27;
+const RED_CANNON_HEIGHT: usize = 12;
+const RED_CANNON_COLOR: [u8; 3] = [247, 255, 249];
+const RED_CANNON_TOLERANCE: u8 = 2;
+
+fn red_cannon_template_pixel(x: usize, y: usize) -> bool {
+    matches!(x, 0 | 1 | 17 | 18 | 25 | 26) || ((2..=6).contains(&x) && matches!(y, 2 | 3))
+}
+
+/// Detect the white-on-red cannon prompt in the top-centre HUD banner.
+///
+/// The mask is Natro Macro's `redcannon.png`: transparent pixels are ignored
+/// and the required white pixels must match within the same tolerance Natro
+/// uses (2 per channel). Searching the centre 400x140 px of the screen keeps
+/// the check independent of the rest of the field.
+fn red_cannon_visible_in_ppm(ppm: &Ppm) -> bool {
+    let left = (ppm.width / 2).saturating_sub(200);
+    let right = (ppm.width / 2 + 200).min(ppm.width);
+    let bottom = 140.min(ppm.height);
+    if right < left + RED_CANNON_WIDTH || bottom < RED_CANNON_HEIGHT {
+        return false;
+    }
+
+    for top in 0..=bottom - RED_CANNON_HEIGHT {
+        for x in left..=right - RED_CANNON_WIDTH {
+            let mut matched = true;
+            'candidate: for dy in 0..RED_CANNON_HEIGHT {
+                for dx in 0..RED_CANNON_WIDTH {
+                    if !red_cannon_template_pixel(dx, dy) {
+                        continue;
+                    }
+                    let pixel = ((top + dy) * ppm.width + x + dx) * 3;
+                    for (channel, expected) in RED_CANNON_COLOR.iter().enumerate() {
+                        if ppm.pixels[pixel + channel].abs_diff(*expected) > RED_CANNON_TOLERANCE {
+                            matched = false;
+                            break 'candidate;
+                        }
+                    }
+                }
+            }
+            if matched {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Capture the current game screen and check for the cannon prompt.
+pub fn red_cannon_visible(display: &str) -> Result<bool> {
+    let screenshot = capture_screen(display)?;
+    let ppm = parse_ppm(&screenshot)?;
+    Ok(red_cannon_visible_in_ppm(&ppm))
+}
+
 /// Capture the current game screen and read the Pollen counter.
 pub fn capture_pollen(display: &str) -> Result<Pollen> {
     let screenshot = capture_screen(display)?;
@@ -471,7 +526,10 @@ fn run_with_timeout(
 
 #[cfg(test)]
 mod tests {
-    use super::{OCR_MARGIN, OCR_SCALE, Pollen, parse_pollen, parse_ppm, prepare_pollen_ppm};
+    use super::{
+        OCR_MARGIN, OCR_SCALE, Pollen, parse_pollen, parse_ppm, prepare_pollen_ppm,
+        red_cannon_template_pixel, red_cannon_visible_in_ppm,
+    };
 
     #[test]
     fn parses_clean_and_noisy_pollen_counts() {
@@ -559,6 +617,30 @@ mod tests {
         assert_eq!(&ppm.pixels[..3], &[255, 255, 255]);
         let ink_start = (OCR_MARGIN * expected_width + OCR_MARGIN) * 3;
         assert_eq!(&ppm.pixels[ink_start..ink_start + 3], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn detects_red_cannon_prompt() {
+        let width = 400;
+        let height = 140;
+        let mut image = format!("P6\n{width} {height}\n255\n").into_bytes();
+        image.extend(std::iter::repeat_n(0_u8, width * height * 3));
+        let ppm = parse_ppm(&image).unwrap();
+        assert!(!red_cannon_visible_in_ppm(&ppm));
+
+        let origin_x = 120;
+        let origin_y = 40;
+        let data_start = image.len() - width * height * 3;
+        for dy in 0..super::RED_CANNON_HEIGHT {
+            for dx in 0..super::RED_CANNON_WIDTH {
+                if red_cannon_template_pixel(dx, dy) {
+                    let pixel = data_start + ((origin_y + dy) * width + origin_x + dx) * 3;
+                    image[pixel..pixel + 3].copy_from_slice(&super::RED_CANNON_COLOR);
+                }
+            }
+        }
+        let ppm = parse_ppm(&image).unwrap();
+        assert!(red_cannon_visible_in_ppm(&ppm));
     }
 
     #[test]

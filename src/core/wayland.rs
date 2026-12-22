@@ -82,7 +82,8 @@ pub enum TapKey {
     R,
     Enter,
     E,
-    Period,
+    Space,
+    Comma,
 }
 
 /// XKB keycodes looked up from a standard US layout. The virtual keyboard
@@ -98,7 +99,8 @@ struct Keycodes {
     r: u32,
     enter: u32,
     e: u32,
-    period: u32,
+    space: u32,
+    comma: u32,
 }
 
 fn standard_keymap() -> Result<(String, Keycodes)> {
@@ -123,9 +125,10 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         xkb::Keysym::from_char('r'),
         xkb::Keysym::Return,
         xkb::Keysym::from_char('e'),
-        xkb::Keysym::period,
+        xkb::Keysym::space,
+        xkb::Keysym::comma,
     ];
-    let mut found = [None; 9];
+    let mut found = [None; 10];
     let state = xkb::State::new(&keymap);
 
     for raw in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
@@ -147,7 +150,8 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         r: codes.next().context("keymap has no R key")?,
         enter: codes.next().context("keymap has no Enter key")?,
         e: codes.next().context("keymap has no E key")?,
-        period: codes.next().context("keymap has no period key")?,
+        space: codes.next().context("keymap has no space key")?,
+        comma: codes.next().context("keymap has no comma key")?,
     };
 
     let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
@@ -272,13 +276,14 @@ impl InputBackend {
             .collect()
     }
 
-    fn tap_keycode(&self, key: TapKey) -> u32 {
+    pub fn tap_keycode(&self, key: TapKey) -> u32 {
         let xkb = match key {
             TapKey::Escape => self.keycodes.escape,
             TapKey::R => self.keycodes.r,
             TapKey::Enter => self.keycodes.enter,
             TapKey::E => self.keycodes.e,
-            TapKey::Period => self.keycodes.period,
+            TapKey::Space => self.keycodes.space,
+            TapKey::Comma => self.keycodes.comma,
         };
         evdev_keycode(xkb)
     }
@@ -326,6 +331,41 @@ impl InputBackend {
         self.connection
             .flush()
             .context("could not release movement keys")?;
+        Ok(())
+    }
+
+    /// Press keys without scheduling their release yet. Used by the cannon
+    /// approach and aim sequence, which overlap held movement keys.
+    pub fn press_keys(&mut self, keys: &[u32]) -> Result<()> {
+        let mut changed = false;
+        for &keycode in keys {
+            if !self.held_keys.contains(&keycode) {
+                self.keyboard.key(self.now(), keycode, 1);
+                self.held_keys.push(keycode);
+                changed = true;
+            }
+        }
+        if changed {
+            self.connection.flush().context("could not press keys")?;
+        }
+        Ok(())
+    }
+
+    /// Release only the listed keys, keeping any other held key pressed.
+    pub fn release_some(&mut self, keys: &[u32]) -> Result<()> {
+        let mut changed = false;
+        let held = std::mem::take(&mut self.held_keys);
+        for keycode in held {
+            if keys.contains(&keycode) {
+                self.keyboard.key(self.now(), keycode, 0);
+                changed = true;
+            } else {
+                self.held_keys.push(keycode);
+            }
+        }
+        if changed {
+            self.connection.flush().context("could not release keys")?;
+        }
         Ok(())
     }
 
@@ -420,8 +460,15 @@ mod tests {
         assert!(text.contains("xkb_keymap"));
         assert_eq!((codes.w, codes.a, codes.s, codes.d), (25, 38, 39, 40));
         assert_eq!(
-            (codes.escape, codes.r, codes.enter, codes.e, codes.period),
-            (9, 27, 36, 26, 60)
+            (
+                codes.escape,
+                codes.r,
+                codes.enter,
+                codes.e,
+                codes.space,
+                codes.comma
+            ),
+            (9, 27, 36, 26, 65, 59)
         );
         // wlroots shifts virtual key events by the XKB keycode offset.
         assert_eq!(
@@ -439,9 +486,10 @@ mod tests {
                 evdev_keycode(codes.r),
                 evdev_keycode(codes.enter),
                 evdev_keycode(codes.e),
-                evdev_keycode(codes.period),
+                evdev_keycode(codes.space),
+                evdev_keycode(codes.comma),
             ),
-            (1, 19, 28, 18, 52)
+            (1, 19, 28, 18, 57, 51)
         );
     }
 }

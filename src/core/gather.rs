@@ -15,6 +15,7 @@ use signal_hook::{
 };
 
 use super::config::GatherConfig;
+use super::navigate::MovementKey;
 use super::ocr::{self, Pollen};
 use super::patterns::{PathRunner, PatternIter};
 use super::route::{self, TravelAction};
@@ -26,6 +27,12 @@ const RESPAWN_WAIT: Duration = Duration::from_millis(5_000);
 const ROTATE_KEY_HOLD: Duration = Duration::from_millis(50);
 const ROTATE_KEY_GAP: Duration = Duration::from_millis(80);
 const CONVERT_KEY_HOLD: Duration = Duration::from_millis(100);
+const CANNON_JUMP_HOLD: Duration = Duration::from_millis(100);
+const CANNON_DETECT_WINDOW: Duration = Duration::from_millis(200);
+const CANNON_SETTLE_WAIT: Duration = Duration::from_millis(500);
+const CANNON_AIM_FIRST: Duration = Duration::from_millis(925);
+const CANNON_AIM_RIGHT: Duration = Duration::from_millis(500);
+const CANNON_FLIGHT_WAIT: Duration = Duration::from_millis(2_000);
 const CONVERT_NO_OCR_WAIT: Duration = Duration::from_secs(2);
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(120);
 const CONVERT_FIRST_READING_TIMEOUT: Duration = Duration::from_secs(10);
@@ -280,6 +287,117 @@ fn wait_interrupted(duration: Duration, interrupted: &impl Fn() -> bool) -> bool
     }
 }
 
+fn tile_duration(tiles: f32, hold_ms: u64) -> Duration {
+    Duration::from_millis((tiles * hold_ms as f32).max(1.0) as u64)
+}
+
+fn cannon_visible(display: &str) -> bool {
+    ocr::red_cannon_visible(display).unwrap_or(false)
+}
+
+/// Natro Macro `nm_gotoCannon`: hop forward/right up the ramp and stop when
+/// the cannon prompt appears at the top centre. Returns `false` when
+/// Pause/Stop interrupted the approach.
+fn run_to_cannon(
+    input: &mut InputBackend,
+    config: &GatherConfig,
+    interrupted: &impl Fn() -> bool,
+) -> Result<bool> {
+    let right = input.keycodes(&[MovementKey::D]);
+    let forward = input.keycodes(&[MovementKey::W]);
+    let left = input.keycodes(&[MovementKey::A]);
+    let space = input.tap_keycode(TapKey::Space);
+    let mut found = false;
+
+    for _ in 0..10 {
+        if interrupted() {
+            return Ok(false);
+        }
+        input.press_keys(&[space, right[0]])?;
+        if wait_interrupted(CANNON_JUMP_HOLD, interrupted) {
+            return Ok(false);
+        }
+        input.release_some(&[space])?;
+        if wait_interrupted(tile_duration(2.0, config.hold_ms), interrupted) {
+            return Ok(false);
+        }
+        input.press_keys(&[forward[0]])?;
+        if wait_interrupted(tile_duration(1.5, config.hold_ms), interrupted) {
+            return Ok(false);
+        }
+        input.release_some(&[forward[0]])?;
+
+        // Match Natro: keep sliding right while polling the prompt, then
+        // release all keys before the overrun correction.
+        let deadline = Instant::now() + CANNON_DETECT_WINDOW;
+        while Instant::now() < deadline {
+            if interrupted() {
+                return Ok(false);
+            }
+            if cannon_visible(&config.display) {
+                found = true;
+                break;
+            }
+        }
+        input.release_all()?;
+        if found {
+            break;
+        }
+    }
+
+    if !found {
+        eprintln!("cannon prompt was not detected; trying to launch anyway");
+        return Ok(true);
+    }
+
+    for _ in 0..10 {
+        if wait_interrupted(CANNON_SETTLE_WAIT, interrupted) {
+            return Ok(false);
+        }
+        if cannon_visible(&config.display) {
+            return Ok(true);
+        }
+        input.walk(&left, tile_duration(1.5, config.hold_ms), interrupted)?;
+        if interrupted() {
+            return Ok(false);
+        }
+    }
+    eprintln!("could not settle in front of the cannon; trying to launch anyway");
+    Ok(true)
+}
+
+/// Natro Macro Pine Tree Cannon branch: interact with the cannon, aim right
+/// and back, then fire and rotate the camera back to the field.
+fn run_cannon_launch(input: &mut InputBackend, interrupted: &impl Fn() -> bool) -> Result<bool> {
+    let right = input.keycodes(&[MovementKey::D]);
+    let back = input.keycodes(&[MovementKey::S]);
+
+    if !input.tap_key(TapKey::E, CONVERT_KEY_HOLD, interrupted)? {
+        return Ok(false);
+    }
+    input.press_keys(&[right[0], back[0]])?;
+    if wait_interrupted(CANNON_AIM_FIRST, interrupted) {
+        return Ok(false);
+    }
+    input.release_some(&[back[0]])?;
+    if wait_interrupted(CANNON_AIM_RIGHT, interrupted) {
+        return Ok(false);
+    }
+    input.release_some(&[right[0]])?;
+    if !input.tap_key(TapKey::Space, ROTATE_KEY_HOLD, interrupted)? {
+        return Ok(false);
+    }
+    for _ in 0..4 {
+        if !input.tap_key(TapKey::Comma, ROTATE_KEY_HOLD, interrupted)? {
+            return Ok(false);
+        }
+        if wait_interrupted(ROTATE_KEY_GAP, interrupted) {
+            return Ok(false);
+        }
+    }
+    Ok(!wait_interrupted(CANNON_FLIGHT_WAIT, interrupted))
+}
+
 fn run_respawn_and_travel(
     input: &mut InputBackend,
     ocr: &mut OcrMonitor,
@@ -314,25 +432,26 @@ fn run_respawn_and_travel(
         match action {
             TravelAction::Walk { keys, tiles } => {
                 let keycodes = input.keycodes(keys);
-                let duration =
-                    Duration::from_millis((tiles * config.hold_ms as f32).max(1.0) as u64);
+                let duration = tile_duration(tiles, config.hold_ms);
                 input.walk(&keycodes, duration, &interrupted)?;
-            }
-            TravelAction::RotateRight(taps) => {
-                for _ in 0..taps {
-                    if !input.tap_key(TapKey::Period, ROTATE_KEY_HOLD, interrupted)? {
-                        return Ok(TransitionResult::Interrupted);
-                    }
-                    if wait_interrupted(ROTATE_KEY_GAP, &interrupted) {
-                        return Ok(TransitionResult::Interrupted);
-                    }
-                }
             }
             TravelAction::ConvertPollen => {
                 if !input.tap_key(TapKey::E, CONVERT_KEY_HOLD, interrupted)? {
                     return Ok(TransitionResult::Interrupted);
                 }
                 if wait_for_conversion(ocr, config, ocr_armed, &interrupted) {
+                    return Ok(TransitionResult::Interrupted);
+                }
+            }
+            TravelAction::GoToCannon => {
+                if !run_to_cannon(input, config, &interrupted)? {
+                    input.release_all()?;
+                    return Ok(TransitionResult::Interrupted);
+                }
+            }
+            TravelAction::LaunchToPineTree => {
+                if !run_cannon_launch(input, &interrupted)? {
+                    input.release_all()?;
                     return Ok(TransitionResult::Interrupted);
                 }
             }

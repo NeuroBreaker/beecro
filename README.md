@@ -55,8 +55,9 @@ Pollen <current>/<capacity>
 ```
 
 Installing `grim` and `tesseract` (with the `eng` traineddata) is required for
-this feature. If a tool is missing or the reading fails, gathering continues
-and the helper logs a throttled warning instead of crashing.
+this feature; `grim` is also used to detect the cannon prompt on the way to
+Pine Tree Field. If OCR fails, gathering continues and the helper logs a
+throttled warning instead of crashing.
 
 **Detect full backpack (OCR)** enables the check. **OCR every (ms)** controls
 how often the screen is read and **Full at (%)** is the fill level that
@@ -71,13 +72,15 @@ When the backpack reaches the threshold, the helper:
    mouse button;
 2. sends `Esc`, `R`, `Enter` with pauses to respawn the character, then waits
    for the respawn;
-3. walks from the spawn point to the selected hive slot and presses `E` to
-   convert the full backpack into honey. With OCR enabled it then waits for the
-   Pollen counter to drop to nearly empty (checking at least once per second,
-   bounded to 120 s so a missing reading cannot block travel); with OCR disabled
-   it pauses briefly instead;
-4. walks from the hive to the ramp and along the Natro Macro walk route to
-   **Pine Tree Field** (`gtf-pinetree.ahk`; tile distances scale with
+3. respawns directly at the character's hive and presses `E` to convert the
+   full backpack into honey. With OCR enabled it then waits for the Pollen
+   counter to drop to nearly empty (checking at least once per second, bounded
+   to 120 s so a missing reading cannot block travel); with OCR disabled it
+   pauses briefly instead;
+4. walks forward 5 tiles and right `9.2 × HiveSlot − 4` tiles from the hive to
+   the cannon ramp, jumps up to the cannon until its red prompt is detected,
+   then enters and fires the cannon towards **Pine Tree Field** (Natro Macro
+   Cannon branch for `gtf-pinetree.ahk`; tile distances scale with
    **Hold (ms)**);
 5. re-presses the left mouse button, resets the gather route and continues the
    configured pattern from the centre of the field.
@@ -89,8 +92,8 @@ when the helper was started or stopped.
 
 OCR only re-arms its full-backpack trigger after a reading below the threshold,
 so a stuck counter after conversion cannot cause an endless respawn loop. The
-travel route assumes the default `Walk` move method and the standard camera
-direction after a fresh respawn.
+travel route assumes the Natro `Cannon` move method, the standard camera
+direction after a fresh respawn and Shift Lock disabled.
 
 **Pause** or **Stop** during the respawn/travel sequence immediately releases
 all input. After a **Pause**, the next **Start** restarts the sequence from the
