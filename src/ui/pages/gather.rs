@@ -1,18 +1,22 @@
-use gtk4 as gtk;
+use crate::core::config::GatherConfig;
+use crate::core::ipc::focus_game;
+use crate::core::launch::{run_box, saved_display, saved_socket};
+use crate::core::patterns::PatternKind;
 use gtk::{
+    Adjustment,
     Align::{End, Start},
-    Adjustment, Box as GtkBox, Button, Label, Orientation::{Horizontal, Vertical}, SpinButton,
-    glib, prelude::*,
+    Box as GtkBox, Button, ComboBoxText, Label,
+    Orientation::{Horizontal, Vertical},
+    SpinButton, glib,
+    prelude::*,
 };
+use gtk4 as gtk;
 use std::{
     process::{Child, Command},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
-use crate::core::config::GatherConfig;
-use crate::core::ipc::focus_game;
-use crate::core::launch::{run_box, saved_display, saved_socket};
 
 type ChildSlot = Arc<Mutex<Option<Child>>>;
 
@@ -64,6 +68,19 @@ pub fn build_page() -> (GtkBox, GatherSession) {
     let (rows_label, rows) = number_field("Rows", 5.0, 200.0, 1.0);
     let (hold_label, hold) = number_field("Hold (ms)", 320.0, 5_000.0, 40.0);
 
+    let pattern_label = Label::new(Some("Pattern"));
+    pattern_label.set_halign(Start);
+    let pattern = ComboBoxText::new();
+    for kind in PatternKind::ALL {
+        pattern.append(Some(kind.as_str()), kind.label());
+    }
+    pattern.set_active_id(Some(PatternKind::default().as_str()));
+    pattern.set_halign(End);
+
+    let pattern_row = GtkBox::new(Horizontal, 12);
+    pattern_row.append(&pattern_label);
+    pattern_row.append(&pattern);
+
     let field = GtkBox::new(Vertical, 6);
     for (label, spin) in [
         (&columns_label, &columns),
@@ -77,6 +94,7 @@ pub fn build_page() -> (GtkBox, GatherSession) {
         row.append(spin);
         field.append(&row);
     }
+    field.append(&pattern_row);
 
     // Connect launches the nested compositor and the game inside it.
     let connect_status = status.clone();
@@ -124,6 +142,10 @@ pub fn build_page() -> (GtkBox, GatherSession) {
             columns.value() as u32,
             rows.value() as u32,
             hold.value() as u64,
+            pattern
+                .active_id()
+                .and_then(|id| PatternKind::parse(&id))
+                .unwrap_or_default(),
         );
         let executable = match std::env::current_exe() {
             Ok(path) => path,
@@ -139,6 +161,7 @@ pub fn build_page() -> (GtkBox, GatherSession) {
             config.cols.to_string(),
             config.rows.to_string(),
             config.hold_ms.to_string(),
+            config.pattern.as_str().to_owned(),
         ];
         match Command::new(executable).args(args).spawn() {
             Ok(process) => {

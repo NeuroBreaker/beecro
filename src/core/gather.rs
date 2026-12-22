@@ -10,7 +10,7 @@ use signal_hook::{
 };
 
 use super::config::GatherConfig;
-use super::navigate::FieldNavigator;
+use super::patterns::{PathRunner, PatternIter};
 use super::wayland::InputBackend;
 
 /// Entry point of the `beecro --gather ...` helper process.
@@ -37,7 +37,8 @@ pub fn run(config: GatherConfig) -> Result<()> {
         (SIGINT, Arc::clone(&stop)),
         (SIGUSR1, Arc::clone(&paused)),
     ] {
-        register(signal, flag).with_context(|| format!("could not install handler for {signal}"))?;
+        register(signal, flag)
+            .with_context(|| format!("could not install handler for {signal}"))?;
     }
     // SIGUSR2 clears the pause flag instead of setting it.
     let resume = Arc::clone(&paused);
@@ -52,13 +53,18 @@ pub fn run(config: GatherConfig) -> Result<()> {
         .hold_left_button()
         .context("could not hold the left mouse button")?;
 
-    let mut navigator = FieldNavigator::new(config.cols, config.rows);
-    let hold = std::time::Duration::from_millis(config.hold_ms);
+    let mut path = PatternIter::new(config.pattern, 6);
+    let mut runner = PathRunner::new(config.cols, config.rows);
+    let milliseconds_per_tile = config.hold_ms;
     let interrupted = || stop.load(Ordering::Relaxed) || paused.load(Ordering::Relaxed);
 
     eprintln!(
-        "gathering on {}: {}x{} field, {} ms taps",
-        config.display, config.cols, config.rows, config.hold_ms
+        "gathering on {}: {}x{} field, {} pattern, {} ms per tile",
+        config.display,
+        config.cols,
+        config.rows,
+        config.pattern.label(),
+        config.hold_ms
     );
 
     while !stop.load(Ordering::Relaxed) {
@@ -71,11 +77,17 @@ pub fn run(config: GatherConfig) -> Result<()> {
             input.hold_left_button()?;
         }
 
-        let keycode = input.keycode(navigator.next());
-        input.tap(keycode, hold, &interrupted)?;
+        let step = runner.plan(path.next().expect("patterns repeat forever"));
+        let keycodes = input.keycodes(&step.keys);
+        let duration = std::time::Duration::from_millis(
+            (step.tiles * milliseconds_per_tile as f32).max(1.0) as u64,
+        );
+        input.walk(&keycodes, duration, &interrupted)?;
     }
 
-    input.release_all().context("could not release gathered input")?;
+    input
+        .release_all()
+        .context("could not release gathered input")?;
     eprintln!("gather stopped, input released");
     Ok(())
 }

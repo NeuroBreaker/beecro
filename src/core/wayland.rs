@@ -137,7 +137,7 @@ pub struct InputBackend {
     pointer: ZwlrVirtualPointerV1,
     keycodes: Keycodes,
     started: Instant,
-    held_key: Option<u32>,
+    held_keys: Vec<u32>,
     button_held: bool,
 }
 
@@ -189,9 +189,7 @@ impl InputBackend {
             .context("virtual device creation failed")?;
 
         let (keymap_text, keycodes) = standard_keymap()?;
-        let keymap_path = Path::new(&runtime_dir()?)
-            .join("beecro")
-            .join("keymap.xkb");
+        let keymap_path = Path::new(&runtime_dir()?).join("beecro").join("keymap.xkb");
         if let Some(parent) = keymap_path.parent() {
             std::fs::DirBuilder::new()
                 .mode(0o700)
@@ -218,7 +216,7 @@ impl InputBackend {
             pointer,
             keycodes,
             started: Instant::now(),
-            held_key: None,
+            held_keys: Vec::new(),
             button_held: false,
         })
     }
@@ -231,14 +229,18 @@ impl InputBackend {
     /// XKB keycodes start at 8 while the input protocol uses evdev keycodes.
     /// wlroots adds that offset when it forwards a virtual key event, so the
     /// value sent on the wire has to be the XKB keycode minus eight.
-    pub fn keycode(&self, key: MovementKey) -> u32 {
-        let xkb = match key {
-            MovementKey::W => self.keycodes.w,
-            MovementKey::A => self.keycodes.a,
-            MovementKey::S => self.keycodes.s,
-            MovementKey::D => self.keycodes.d,
-        };
-        xkb.saturating_sub(8)
+    pub fn keycodes(&self, keys: &[MovementKey]) -> Vec<u32> {
+        keys.iter()
+            .map(|key| {
+                let xkb = match key {
+                    MovementKey::W => self.keycodes.w,
+                    MovementKey::A => self.keycodes.a,
+                    MovementKey::S => self.keycodes.s,
+                    MovementKey::D => self.keycodes.d,
+                };
+                xkb.saturating_sub(8)
+            })
+            .collect()
     }
 
     /// Press the left button once and keep it down for the whole gather run.
@@ -247,7 +249,9 @@ impl InputBackend {
         self.pointer.motion_absolute(time, 960, 540, 1920, 1080);
         self.pointer.button(time, BTN_LEFT, ButtonState::Pressed);
         self.pointer.frame();
-        self.connection.flush().context("could not press the left button")?;
+        self.connection
+            .flush()
+            .context("could not press the left button")?;
         self.button_held = true;
         Ok(())
     }
@@ -265,20 +269,25 @@ impl InputBackend {
         Ok(())
     }
 
-    /// Release the currently held movement key, if any. Keeping track of the
-    /// pressed key is what makes Pause/Stop leave the game with no stuck input.
-    pub fn release_key(&mut self) -> Result<()> {
-        if let Some(keycode) = self.held_key.take() {
-            self.keyboard.key(self.now(), keycode, 0);
-            self.connection
-                .flush()
-                .context("could not release a movement key")?;
+    /// Release every movement key still held. Keeping track of them is what
+    /// makes Pause/Stop leave the game with no stuck input (including the two
+    /// keys of a diagonal step).
+    pub fn release_keys(&mut self) -> Result<()> {
+        if self.held_keys.is_empty() {
+            return Ok(());
         }
+        let held = std::mem::take(&mut self.held_keys);
+        for keycode in held {
+            self.keyboard.key(self.now(), keycode, 0);
+        }
+        self.connection
+            .flush()
+            .context("could not release movement keys")?;
         Ok(())
     }
 
     pub fn release_all(&mut self) -> Result<()> {
-        self.release_key()?;
+        self.release_keys()?;
         self.release_left_button()
     }
 
@@ -286,18 +295,28 @@ impl InputBackend {
         self.button_held
     }
 
-    /// Press a key for `hold`, then release it. The wait is split into small
-    /// steps so pause/stop release the key almost immediately.
-    pub fn tap(&mut self, keycode: u32, hold: Duration, interrupted: impl Fn() -> bool) -> Result<()> {
-        self.keyboard.key(self.now(), keycode, 1);
-        self.connection.flush().context("could not press a movement key")?;
-        self.held_key = Some(keycode);
+    /// Press all keys of one path leg, hold them for `duration`, then release
+    /// them. Diagonal legs hold two keys at once, like the Natro patterns do.
+    pub fn walk(
+        &mut self,
+        keys: &[u32],
+        duration: Duration,
+        interrupted: impl Fn() -> bool,
+    ) -> Result<()> {
+        self.release_keys()?;
+        for keycode in keys {
+            self.keyboard.key(self.now(), *keycode, 1);
+        }
+        self.connection
+            .flush()
+            .context("could not press movement keys")?;
+        self.held_keys.extend_from_slice(keys);
 
-        let deadline = Instant::now() + hold;
+        let deadline = Instant::now() + duration;
         while Instant::now() < deadline && !interrupted() {
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.release_key()?;
+        self.release_keys()?;
 
         // Keep the event queue alive; the compositor may send seat or keymap
         // events while we are injecting input.

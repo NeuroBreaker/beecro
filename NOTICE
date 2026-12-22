@@ -1,0 +1,13 @@
+Attribution
+===========
+
+The movement patterns in src/core/patterns.rs (Snake, Lines, Squares,
+Diamonds, Fork) are adapted from Natro Macro:
+
+    https://github.com/NatroTeam/NatroMacro
+    Copyright (c) NatroTeam and contributors
+
+Natro Macro is distributed under the GNU General Public License v3.0
+(GPL-3.0). The pattern definitions and route structure in this project are a
+derivative of Natro Macro's patterns/*.ahk files. When redistributing this
+project or a derivative work, comply with the GPL-3.0 license terms.
