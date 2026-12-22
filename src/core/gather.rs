@@ -24,13 +24,14 @@ use super::wayland::{InputBackend, TapKey};
 const RESPAWN_KEY_HOLD: Duration = Duration::from_millis(50);
 const RESPAWN_KEY_GAP: Duration = Duration::from_millis(300);
 const RESPAWN_WAIT: Duration = Duration::from_millis(5_000);
-const ROTATE_KEY_HOLD: Duration = Duration::from_millis(50);
-const ROTATE_KEY_GAP: Duration = Duration::from_millis(80);
+const ROTATE_KEY_HOLD: Duration = Duration::from_millis(20);
+const ROTATE_KEY_GAP: Duration = Duration::from_millis(20);
 const CONVERT_KEY_HOLD: Duration = Duration::from_millis(100);
 const CANNON_JUMP_HOLD: Duration = Duration::from_millis(100);
 const CANNON_DETECT_WINDOW: Duration = Duration::from_millis(200);
 const CANNON_SETTLE_WAIT: Duration = Duration::from_millis(500);
 const CANNON_AIM_FIRST: Duration = Duration::from_millis(925);
+const CANNON_FLIGHT_STEER: Duration = Duration::from_millis(4_500);
 const CANNON_AIM_RIGHT: Duration = Duration::from_millis(500);
 const CANNON_FLIGHT_WAIT: Duration = Duration::from_millis(2_000);
 const CONVERT_NO_OCR_WAIT: Duration = Duration::from_secs(2);
@@ -377,6 +378,17 @@ fn run_cannon_launch(input: &mut InputBackend, interrupted: &impl Fn() -> bool) 
     }
     input.press_keys(&[right[0], back[0]])?;
     if wait_interrupted(CANNON_AIM_FIRST, interrupted) {
+        return Ok(false);
+    }
+    for tap in 0..2 {
+        if !input.tap_key(TapKey::Space, ROTATE_KEY_HOLD, interrupted)? {
+            return Ok(false);
+        }
+        if tap == 0 && wait_interrupted(ROTATE_KEY_GAP, interrupted) {
+            return Ok(false);
+        }
+    }
+    if wait_interrupted(CANNON_FLIGHT_STEER, interrupted) {
         return Ok(false);
     }
     input.release_some(&[back[0]])?;
