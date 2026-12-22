@@ -50,7 +50,10 @@ Wayland session:
    tile — tune it to the movement speed of your character. Keys follow one
    another without any idle delay.
 3. Press **Start** to begin gathering, **Pause** or **Stop** to release the
-   input. Both can be resumed with **Start** without restarting the helper.
+   input. **Pause** keeps the current route position, while **Stop** also
+   resets it. Both keep the helper (and its virtual devices) alive; the next
+   **Start** applies the current **Columns**, **Rows**, **Hold** and
+   **Pattern** values from the page without recreating the game's keymap.
 
 The helper can also be started directly from the command line:
 

@@ -12,13 +12,18 @@ use gtk::{
 };
 use gtk4 as gtk;
 use std::{
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
 
-type ChildSlot = Arc<Mutex<Option<Child>>>;
+struct GatherChild {
+    process: Child,
+    idle: bool,
+}
+
+type ChildSlot = Arc<Mutex<Option<GatherChild>>>;
 
 /// Keeps the helper process alive for as long as the application runs.
 ///
@@ -120,11 +125,32 @@ pub fn build_page() -> (GtkBox, GatherSession) {
     let start_child = Arc::clone(&child);
     let start_status = status.clone();
     start_btn.connect_clicked(move |_| {
+        let kind = pattern
+            .active_id()
+            .and_then(|id| PatternKind::parse(&id))
+            .unwrap_or_default();
         let mut slot = start_child.lock().expect("gather child mutex");
-        if let Some(process) = slot.as_ref() {
-            // The helper is still alive (possibly paused). Resuming it keeps
-            // its virtual devices — and the game's keymap — untouched.
-            signal(process, libc::SIGUSR2);
+
+        if let Some(child) = slot.as_mut() {
+            if !child.idle {
+                start_status.set_text("Gathering");
+                return;
+            }
+            if let Err(error) = send_settings(
+                &child.process,
+                columns.value(),
+                rows.value(),
+                hold.value(),
+                kind,
+            ) {
+                start_status.set_text(&format!("Failed: {error}"));
+                return;
+            }
+            // The helper is still alive (possibly paused or stopped). Resume
+            // it with the current UI settings so its virtual devices — and the
+            // game's keymap — stay untouched.
+            signal(&child.process, libc::SIGUSR2);
+            child.idle = false;
             start_status.set_text("Gathering");
             return;
         }
@@ -142,10 +168,7 @@ pub fn build_page() -> (GtkBox, GatherSession) {
             columns.value() as u32,
             rows.value() as u32,
             hold.value() as u64,
-            pattern
-                .active_id()
-                .and_then(|id| PatternKind::parse(&id))
-                .unwrap_or_default(),
+            kind,
         );
         let executable = match std::env::current_exe() {
             Ok(path) => path,
@@ -163,9 +186,16 @@ pub fn build_page() -> (GtkBox, GatherSession) {
             config.hold_ms.to_string(),
             config.pattern.as_str().to_owned(),
         ];
-        match Command::new(executable).args(args).spawn() {
+        match Command::new(executable)
+            .args(args)
+            .stdin(Stdio::null())
+            .spawn()
+        {
             Ok(process) => {
-                *slot = Some(process);
+                *slot = Some(GatherChild {
+                    process,
+                    idle: false,
+                });
                 start_status.set_text("Gathering");
             }
             Err(error) => start_status.set_text(&format!("Failed: {error}")),
@@ -175,10 +205,11 @@ pub fn build_page() -> (GtkBox, GatherSession) {
     let pause_child = Arc::clone(&child);
     let pause_status = status.clone();
     pause_btn.connect_clicked(move |_| {
-        let slot = pause_child.lock().expect("gather child mutex");
-        match slot.as_ref() {
-            Some(process) => {
-                signal(process, libc::SIGUSR1);
+        let mut slot = pause_child.lock().expect("gather child mutex");
+        match slot.as_mut() {
+            Some(child) => {
+                signal(&child.process, libc::SIGUSR1);
+                child.idle = true;
                 pause_status.set_text("Paused");
             }
             None => pause_status.set_text("Not gathering"),
@@ -188,9 +219,12 @@ pub fn build_page() -> (GtkBox, GatherSession) {
     let stop_child = Arc::clone(&child);
     let stop_status = status.clone();
     stop_btn.connect_clicked(move |_| {
-        let slot = stop_child.lock().expect("gather child mutex");
-        if let Some(process) = slot.as_ref() {
-            signal(process, libc::SIGUSR1);
+        let mut slot = stop_child.lock().expect("gather child mutex");
+        if let Some(child) = slot.as_mut() {
+            // Stop releases the input and resets the helper's route; Start
+            // then builds a fresh route from the current UI settings.
+            signal(&child.process, libc::SIGHUP);
+            child.idle = true;
         }
         stop_status.set_text("Stopped");
     });
@@ -200,8 +234,8 @@ pub fn build_page() -> (GtkBox, GatherSession) {
     let watch_status = status.clone();
     glib::timeout_add_local(std::time::Duration::from_millis(700), move || {
         let mut slot = watch_child.lock().expect("gather child mutex");
-        if let Some(process) = slot.as_mut() {
-            if let Ok(Some(_)) = process.try_wait() {
+        if let Some(child) = slot.as_mut() {
+            if let Ok(Some(_)) = child.process.try_wait() {
                 *slot = None;
                 watch_status.set_text("Helper exited");
             }
@@ -227,24 +261,46 @@ fn signal(process: &Child, signal: libc::c_int) {
     unsafe { libc::kill(process.id() as libc::pid_t, signal) };
 }
 
+fn send_settings(
+    process: &Child,
+    columns: f64,
+    rows: f64,
+    hold: f64,
+    pattern: PatternKind,
+) -> std::result::Result<(), String> {
+    // The display name is already known to the helper; only the editable
+    // options need to be transferred.
+    let config = GatherConfig::new(
+        String::new(),
+        columns as u32,
+        rows as u32,
+        hold as u64,
+        pattern,
+    );
+    let path =
+        GatherConfig::control_path(process.id() as u32).map_err(|error| format!("{error:#}"))?;
+    std::fs::write(&path, config.control_line())
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
 /// Ask the helper to stop instead of killing it outright: it releases the
 /// pressed key and the mouse button before exiting. Only a helper that ignores
 /// SIGTERM is killed as a last resort.
 fn terminate(slot: &ChildSlot) {
-    let Some(mut process) = slot.lock().expect("gather child mutex").take() else {
+    let Some(mut child) = slot.lock().expect("gather child mutex").take() else {
         return;
     };
 
-    signal(&process, libc::SIGTERM);
+    signal(&child.process, libc::SIGTERM);
 
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
-        match process.try_wait() {
+        match child.process.try_wait() {
             Ok(Some(_)) => return,
             Ok(None) => thread::sleep(Duration::from_millis(10)),
             Err(_) => break,
         }
     }
-    let _ = process.kill();
-    let _ = process.wait();
+    let _ = child.process.kill();
+    let _ = child.process.wait();
 }
