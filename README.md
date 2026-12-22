@@ -34,9 +34,14 @@ Available patterns:
 - **Fork** — parallel forward/back strokes with tight sideways steps.
 - **Stationary** — Beecro-specific: holds the left mouse button without moving.
 
-The character starts in the middle of the configured field. If a leg would
-cross an edge, its keys are mirrored and the leg is walked in the opposite
-direction, so the macro never leaves the `Columns × Rows` field.
+The default **Hold (ms)** is 143 ms: one tile is four studs and the standard
+BSS walk speed is 28 studs/s (4 / 28 ≈ 0.143 s). Tune it if your character has
+a different movement speed.
+
+The character starts in the middle of the configured field after arriving from
+the respawn route. If a leg would cross an edge, its keys are mirrored and the
+leg is walked in the opposite direction, so the macro never leaves the
+`Columns × Rows` field.
 
 The left mouse button is held while gathering.
 
@@ -77,6 +82,11 @@ When the backpack reaches the threshold, the helper:
 5. re-presses the left mouse button, resets the gather route and continues the
    configured pattern from the centre of the field.
 
+The same respawn and travel sequence also runs on the first **Start** and on
+**Start** after a **Stop**, before the selected pattern starts moving. That
+guarantees the character is at Pine Tree Field regardless of where it was
+when the helper was started or stopped.
+
 OCR only re-arms its full-backpack trigger after a reading below the threshold,
 so a stuck counter after conversion cannot cause an endless respawn loop. The
 travel route assumes the default `Walk` move method and the standard camera
@@ -85,8 +95,8 @@ direction after a fresh respawn.
 **Pause** or **Stop** during the respawn/travel sequence immediately releases
 all input. After a **Pause**, the next **Start** restarts the sequence from the
 respawn so the character cannot end up halfway along the route. After a
-**Stop**, the transition is cancelled and the usual route/settings reset
-applies.
+**Stop**, the next **Start** applies the current settings and starts the same
+respawn/travel sequence from scratch.
 
 ## Usage
 
@@ -98,11 +108,12 @@ Wayland session:
    OCR options on the Gather page. **Columns** and **Rows** describe the field
    size, **Hold** is the time per tile — tune it to the movement speed of your
    character. Keys follow one another without any idle delay.
-3. Press **Start** to begin gathering, **Pause** or **Stop** to release the
-   input. **Pause** keeps the current route position, while **Stop** also
-   resets it. Both keep the helper (and its virtual devices) alive; the next
-   **Start** applies all current values from the page without recreating the
-   game's keymap.
+3. Press **Start** to respawn, travel to Pine Tree Field and begin gathering;
+   use **Pause** or **Stop** to release the input. **Pause** keeps the current
+   route position, while **Stop** resets it and makes the next **Start**
+   respawn and travel to the field again. Both keep the helper (and its
+   virtual devices) alive; the next **Start** applies all current values from
+   the page without recreating the game's keymap.
 
 The helper can also be started directly from the command line:
 
@@ -111,8 +122,8 @@ beecro --gather <WAYLAND_DISPLAY> <columns> <rows> <hold_ms> <pattern> \
        [hive_slot] [ocr_interval_ms] [full_percent] [on|off]
 ```
 
-For example, `beecro --gather wayland-1 6 5 320 Snake 6 5000 100 off` disables
-OCR, while the shorter `beecro --gather wayland-1 6 5 320 Snake` enables it
+For example, `beecro --gather wayland-1 6 5 143 Snake 6 5000 100 off` disables
+OCR, while the shorter `beecro --gather wayland-1 6 5 143 Snake` enables it
 with the defaults (hive slot 6, OCR every 5000 ms, full at 100%).
 
 The movement patterns are bounded to the configured field. The only screen

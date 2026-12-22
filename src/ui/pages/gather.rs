@@ -71,7 +71,7 @@ pub fn build_page() -> (GtkBox, GatherSession) {
 
     let (columns_label, columns) = number_field("Columns", 6.0, 200.0, 1.0);
     let (rows_label, rows) = number_field("Rows", 5.0, 200.0, 1.0);
-    let (hold_label, hold) = number_field("Hold (ms)", 320.0, 5_000.0, 40.0);
+    let (hold_label, hold) = number_field("Hold (ms)", 143.0, 5_000.0, 40.0);
     let (hive_label, hive_slot) = number_field_step("Hive slot", 6.0, 1.0, 6.0, 1.0);
     let (full_label, full_percent) = number_field_step("Full at (%)", 100.0, 1.0, 100.0, 1.0);
     let (ocr_interval_label, ocr_interval) =
@@ -234,8 +234,9 @@ pub fn build_page() -> (GtkBox, GatherSession) {
     stop_btn.connect_clicked(move |_| {
         let mut slot = stop_child.lock().expect("gather child mutex");
         if let Some(child) = slot.as_mut() {
-            // Stop releases the input and resets the helper's route; Start
-            // then builds a fresh route from the current UI settings.
+            // Stop releases the input and resets the helper's route; the
+            // next Start respawns, travels to the field and uses the current
+            // UI settings.
             signal(&child.process, libc::SIGHUP);
             child.idle = true;
         }

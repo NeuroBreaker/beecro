@@ -21,16 +21,24 @@ use anyhow::{Context, Result, anyhow};
 
 const GRIM_TIMEOUT: Duration = Duration::from_millis(2_000);
 const TESSERACT_TIMEOUT: Duration = Duration::from_millis(3_000);
+const OCR_THRESHOLDS: [u8; 2] = [170, 200];
 
 /// Relative crop of the Pollen counter on the HUD.
 ///
 /// These fractions were calibrated against a 1920x1046 BSS window: the Pollen
-/// text sits just right of the centre of the top bar. The fractions keep the
-/// crop aligned when the window size or UI scale changes.
-const POLLEN_X_START: f32 = 0.525;
-const POLLEN_X_END: f32 = 0.680;
-const POLLEN_Y_START: f32 = 0.0;
-const POLLEN_Y_END: f32 = 0.085;
+/// value sits just right of the centre of the top bar. The crop stays inside
+/// the counter bar so banners and the optional `(+.../sec)` rate next to it do
+/// not confuse tesseract.
+const POLLEN_X_START: f32 = 0.5307;
+const POLLEN_X_END: f32 = 0.6100;
+const POLLEN_Y_START: f32 = 0.025;
+const POLLEN_Y_END: f32 = 0.052;
+
+/// Upscale factor and white border used to give tesseract clean, black-on-white
+/// digits. The raw HUD text is too small and sits on coloured backgrounds that
+/// tesseract often reads as an empty image.
+const OCR_SCALE: usize = 3;
+const OCR_MARGIN: usize = 6;
 
 /// Current and maximum Pollen capacity as read from the HUD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,10 +254,12 @@ fn parse_ppm_dimension(bytes: &[u8], position: &mut usize, name: &str) -> Result
         .with_context(|| format!("invalid PPM {name}: {text:?}"))
 }
 
-/// Crop the Pollen counter out of a PPM screenshot, returning a tiny PPM image
-/// ready for `tesseract`. Cropping in Rust avoids an extra `grim -g` call (and
-/// keeps the region independent of the nested compositor's output geometry).
-pub fn crop_pollen_ppm(input: &[u8]) -> Result<Vec<u8>> {
+/// Crop the Pollen value out of a PPM screenshot, upscale it and turn bright
+/// text into black-on-white pixels ready for `tesseract`.
+///
+/// The crop uses the minimum RGB channel as brightness so both the coloured
+/// progress bar and the white digits separate reliably.
+pub fn prepare_pollen_ppm(input: &[u8], threshold: u8) -> Result<Vec<u8>> {
     let ppm = parse_ppm(input)?;
 
     let scale = |value: usize, fraction: f32| -> usize {
@@ -262,28 +272,83 @@ pub fn crop_pollen_ppm(input: &[u8]) -> Result<Vec<u8>> {
     let width = x1 - x0;
     let height = y1 - y0;
 
-    let mut cropped = Vec::with_capacity(width * height * 3 + 32);
-    write!(cropped, "P6\n{width} {height}\n255\n")?;
-    let row_bytes = ppm.width * 3;
+    let mut gray = Vec::with_capacity(width * height);
     for y in y0..y1 {
-        let start = y * row_bytes + x0 * 3;
-        cropped.extend_from_slice(&ppm.pixels[start..start + width * 3]);
+        for x in x0..x1 {
+            let pixel = (y * ppm.width + x) * 3;
+            let r = ppm.pixels[pixel];
+            let g = ppm.pixels[pixel + 1];
+            let b = ppm.pixels[pixel + 2];
+            gray.push(r.min(g).min(b));
+        }
     }
-    Ok(cropped)
+
+    let scaled_width = width * OCR_SCALE;
+    let scaled_height = height * OCR_SCALE;
+    let out_width = scaled_width + OCR_MARGIN * 2;
+    let out_height = scaled_height + OCR_MARGIN * 2;
+    let mut pixels = vec![255_u8; out_width * out_height * 3];
+    let sample = |x: usize, y: usize| gray[y * width + x] as f32;
+
+    for dy in 0..scaled_height {
+        let source_y = ((dy as f32 + 0.5) / OCR_SCALE as f32 - 0.5).clamp(0.0, (height - 1) as f32);
+        let top = source_y.floor() as usize;
+        let bottom = (top + 1).min(height - 1);
+        let fy = source_y - top as f32;
+        for dx in 0..scaled_width {
+            let source_x =
+                ((dx as f32 + 0.5) / OCR_SCALE as f32 - 0.5).clamp(0.0, (width - 1) as f32);
+            let left = source_x.floor() as usize;
+            let right = (left + 1).min(width - 1);
+            let fx = source_x - left as f32;
+            let upper = sample(left, top) * (1.0 - fx) + sample(right, top) * fx;
+            let lower = sample(left, bottom) * (1.0 - fx) + sample(right, bottom) * fx;
+            let brightness = upper * (1.0 - fy) + lower * fy;
+            let ink = if brightness > threshold as f32 {
+                0
+            } else {
+                255
+            };
+            let pixel = ((OCR_MARGIN + dy) * out_width + OCR_MARGIN + dx) * 3;
+            pixels[pixel] = ink;
+            pixels[pixel + 1] = ink;
+            pixels[pixel + 2] = ink;
+        }
+    }
+
+    let mut prepared = Vec::with_capacity(pixels.len() + 32);
+    write!(prepared, "P6\n{out_width} {out_height}\n255\n")?;
+    prepared.extend_from_slice(&pixels);
+    Ok(prepared)
 }
 
 /// Capture the current game screen and read the Pollen counter.
 pub fn capture_pollen(display: &str) -> Result<Pollen> {
     let screenshot = capture_screen(display)?;
-    let cropped = crop_pollen_ppm(&screenshot)
-        .context("could not crop the Pollen counter from the screenshot")?;
-    let text = run_tesseract(&cropped).context("tesseract could not read the Pollen counter")?;
-    parse_pollen(&text).ok_or_else(|| {
-        anyhow!(
-            "OCR output did not contain a Pollen count: {:?}",
-            text.trim()
-        )
-    })
+    let mut last_text = String::new();
+    let mut last_error = None;
+
+    for threshold in OCR_THRESHOLDS {
+        let prepared = prepare_pollen_ppm(&screenshot, threshold)
+            .context("could not prepare the Pollen counter from the screenshot")?;
+        match run_tesseract(&prepared) {
+            Ok(text) => {
+                if let Some(pollen) = parse_pollen(&text) {
+                    return Ok(pollen);
+                }
+                last_text = text;
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+
+    if let Some(error) = last_error {
+        return Err(error).context("tesseract could not read the Pollen counter");
+    }
+    Err(anyhow!(
+        "OCR output did not contain a Pollen count: {:?}",
+        last_text.trim()
+    ))
 }
 
 fn capture_screen(display: &str) -> Result<Vec<u8>> {
@@ -406,7 +471,7 @@ fn run_with_timeout(
 
 #[cfg(test)]
 mod tests {
-    use super::{Pollen, crop_pollen_ppm, parse_pollen, parse_ppm};
+    use super::{OCR_MARGIN, OCR_SCALE, Pollen, parse_pollen, parse_ppm, prepare_pollen_ppm};
 
     #[test]
     fn parses_clean_and_noisy_pollen_counts() {
@@ -469,27 +534,31 @@ mod tests {
     }
 
     #[test]
-    fn crops_pollen_region_relative_to_image_size() {
+    fn prepares_pollen_region_for_ocr() {
         let width = 200;
         let height = 100;
         let header = format!("P6\n{width} {height}\n255\n");
         let mut image = header.into_bytes();
-        // Encode x and y in the pixel channels so the crop can be checked.
+        // Dark background with a tiny white patch inside the Pollen value.
         for y in 0..height {
             for x in 0..width {
-                image.push(x as u8);
-                image.push(y as u8);
-                image.push(7);
+                let bright = (106..110).contains(&x) && (3..5).contains(&y);
+                let value = if bright { 255 } else { 40 };
+                image.extend_from_slice(&[value, value, value]);
             }
         }
 
-        let cropped = crop_pollen_ppm(&image).unwrap();
-        let ppm = parse_ppm(&cropped).unwrap();
-        // x: 0.525*200=105 .. 0.680*200=136 (31 px)
-        // y: 0 .. 0.085*100=8.5 rounded to 9 (9 px)
-        assert_eq!((ppm.width, ppm.height), (31, 9));
-        assert_eq!(&ppm.pixels[..3], &[105, 0, 7]);
-        assert_eq!(&ppm.pixels[ppm.pixels.len() - 3..], &[135, 8, 7]);
+        let prepared = prepare_pollen_ppm(&image, 170).unwrap();
+        let ppm = parse_ppm(&prepared).unwrap();
+        // x: 0.5307*200=106.14 .. 0.6100*200=122 (16 px)
+        // y: 0.025*100=2.5 rounded to 3 .. 0.052*100=5.2 rounded to 5 (2 px)
+        let expected_width = 16 * OCR_SCALE + OCR_MARGIN * 2;
+        let expected_height = 2 * OCR_SCALE + OCR_MARGIN * 2;
+        assert_eq!((ppm.width, ppm.height), (expected_width, expected_height));
+        // The outer border is white and the bright patch became black ink.
+        assert_eq!(&ppm.pixels[..3], &[255, 255, 255]);
+        let ink_start = (OCR_MARGIN * expected_width + OCR_MARGIN) * 3;
+        assert_eq!(&ppm.pixels[ink_start..ink_start + 3], &[0, 0, 0]);
     }
 
     #[test]

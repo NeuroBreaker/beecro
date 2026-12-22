@@ -22,7 +22,7 @@ use super::wayland::{InputBackend, TapKey};
 
 const RESPAWN_KEY_HOLD: Duration = Duration::from_millis(50);
 const RESPAWN_KEY_GAP: Duration = Duration::from_millis(300);
-const RESPAWN_WAIT: Duration = Duration::from_millis(3_000);
+const RESPAWN_WAIT: Duration = Duration::from_millis(5_000);
 const ROTATE_KEY_HOLD: Duration = Duration::from_millis(50);
 const ROTATE_KEY_GAP: Duration = Duration::from_millis(80);
 const CONVERT_KEY_HOLD: Duration = Duration::from_millis(100);
@@ -38,7 +38,7 @@ const OCR_ERROR_REPEAT: Duration = Duration::from_secs(60);
 /// - SIGUSR1 — pause: release the key and the left button, keep the route
 ///   position and the virtual devices;
 /// - SIGHUP — stop: release everything and discard the route position, so the
-///   next Start begins from the centre with fresh settings;
+///   next Start respawns, travels to Pine Tree Field and starts fresh;
 /// - SIGUSR2 — start/resume: apply the settings written by the GUI to the
 ///   helper's control file and start walking;
 /// - SIGTERM/SIGINT — release everything and exit.
@@ -94,18 +94,14 @@ pub fn run(config: GatherConfig) -> Result<()> {
     let mut input = InputBackend::connect().context("could not start input backend")?;
     let mut ocr = OcrMonitor::spawn(config.display.clone());
     ocr.configure(&config);
-    if config.ocr_enabled {
-        ocr.activate();
-    }
-    input
-        .hold_left_button()
-        .context("could not hold the left mouse button")?;
 
     let mut pattern_iter = PatternIter::new(config.pattern, 6);
     let mut runner = PathRunner::new(config.cols, config.rows);
     let mut milliseconds_per_tile = config.hold_ms;
     let mut ocr_armed = true;
-    let mut pending_transition = false;
+    // Both a fresh Start and Start after Stop respawn and travel to Pine Tree
+    // Field before running the selected pattern.
+    let mut pending_transition = true;
 
     announce(&config);
 
@@ -121,7 +117,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
             let reset_requested = reset_route.swap(false, Ordering::Relaxed);
             let rebuild = apply_control_file(&control_path, &mut config, reset_requested);
             if reset_requested {
-                pending_transition = false;
+                pending_transition = true;
                 ocr_armed = true;
             }
             if rebuild {
@@ -167,9 +163,6 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 TransitionResult::Interrupted => {
                     if stop.load(Ordering::Relaxed) {
                         break;
-                    }
-                    if reset_route.load(Ordering::Relaxed) {
-                        pending_transition = false;
                     }
                     continue;
                 }
