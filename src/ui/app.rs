@@ -1,10 +1,10 @@
 use std::{cell::RefCell, rc::Rc};
 
-use gtk4 as gtk;
 use gtk::{
-    Align::Fill, Application, ApplicationWindow, Box as GtkBox, Orientation::Vertical,
-    Stack, StackSwitcher, glib, prelude::*,
+    Align::Fill, Application, ApplicationWindow, Box as GtkBox, Orientation::Vertical, Stack,
+    StackSwitcher, glib, prelude::*,
 };
+use gtk4 as gtk;
 
 use crate::ui::pages::{gather, settings};
 
@@ -19,8 +19,8 @@ pub fn run() -> glib::ExitCode {
 fn build_ui(app: &Application) {
     let window = ApplicationWindow::builder()
         .application(app)
-        .default_width(320)
-        .default_height(260)
+        .default_width(380)
+        .default_height(500)
         .title("Beecro - advanced macro for BSS")
         .build();
 

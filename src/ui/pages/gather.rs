@@ -5,7 +5,7 @@ use crate::core::patterns::PatternKind;
 use gtk::{
     Adjustment,
     Align::{End, Start},
-    Box as GtkBox, Button, ComboBoxText, Label,
+    Box as GtkBox, Button, CheckButton, ComboBoxText, Label,
     Orientation::{Horizontal, Vertical},
     SpinButton, glib,
     prelude::*,
@@ -72,6 +72,13 @@ pub fn build_page() -> (GtkBox, GatherSession) {
     let (columns_label, columns) = number_field("Columns", 6.0, 200.0, 1.0);
     let (rows_label, rows) = number_field("Rows", 5.0, 200.0, 1.0);
     let (hold_label, hold) = number_field("Hold (ms)", 320.0, 5_000.0, 40.0);
+    let (hive_label, hive_slot) = number_field_step("Hive slot", 6.0, 1.0, 6.0, 1.0);
+    let (full_label, full_percent) = number_field_step("Full at (%)", 100.0, 1.0, 100.0, 1.0);
+    let (ocr_interval_label, ocr_interval) =
+        number_field_step("OCR every (ms)", 5_000.0, 500.0, 300_000.0, 500.0);
+    let ocr_enabled = CheckButton::with_label("Detect full backpack (OCR)");
+    ocr_enabled.set_active(true);
+    ocr_enabled.set_halign(Start);
 
     let pattern_label = Label::new(Some("Pattern"));
     pattern_label.set_halign(Start);
@@ -100,6 +107,19 @@ pub fn build_page() -> (GtkBox, GatherSession) {
         field.append(&row);
     }
     field.append(&pattern_row);
+    field.append(&ocr_enabled);
+    for (label, spin) in [
+        (&hive_label, &hive_slot),
+        (&full_label, &full_percent),
+        (&ocr_interval_label, &ocr_interval),
+    ] {
+        let row = GtkBox::new(Horizontal, 12);
+        label.set_halign(Start);
+        spin.set_halign(End);
+        row.append(label);
+        row.append(spin);
+        field.append(&row);
+    }
 
     // Connect launches the nested compositor and the game inside it.
     let connect_status = status.clone();
@@ -129,6 +149,19 @@ pub fn build_page() -> (GtkBox, GatherSession) {
             .active_id()
             .and_then(|id| PatternKind::parse(&id))
             .unwrap_or_default();
+        let settings = GatherConfig::new(
+            String::new(),
+            columns.value() as u32,
+            rows.value() as u32,
+            hold.value() as u64,
+            kind,
+        )
+        .with_hive_slot(hive_slot.value() as u32)
+        .with_ocr(
+            ocr_enabled.is_active(),
+            ocr_interval.value() as u64,
+            full_percent.value() as u32,
+        );
         let mut slot = start_child.lock().expect("gather child mutex");
 
         if let Some(child) = slot.as_mut() {
@@ -136,13 +169,7 @@ pub fn build_page() -> (GtkBox, GatherSession) {
                 start_status.set_text("Gathering");
                 return;
             }
-            if let Err(error) = send_settings(
-                &child.process,
-                columns.value(),
-                rows.value(),
-                hold.value(),
-                kind,
-            ) {
+            if let Err(error) = send_settings(&child.process, &settings) {
                 start_status.set_text(&format!("Failed: {error}"));
                 return;
             }
@@ -163,13 +190,7 @@ pub fn build_page() -> (GtkBox, GatherSession) {
         // window of the nested session.
         focus_game(&socket);
 
-        let config = GatherConfig::new(
-            display,
-            columns.value() as u32,
-            rows.value() as u32,
-            hold.value() as u64,
-            kind,
-        );
+        let config = settings.with_display(display);
         let executable = match std::env::current_exe() {
             Ok(path) => path,
             Err(error) => {
@@ -178,16 +199,8 @@ pub fn build_page() -> (GtkBox, GatherSession) {
             }
         };
 
-        let args = vec![
-            "--gather".to_owned(),
-            config.display.clone(),
-            config.cols.to_string(),
-            config.rows.to_string(),
-            config.hold_ms.to_string(),
-            config.pattern.as_str().to_owned(),
-        ];
         match Command::new(executable)
-            .args(args)
+            .args(config.cli_args())
             .stdin(Stdio::null())
             .spawn()
         {
@@ -234,11 +247,11 @@ pub fn build_page() -> (GtkBox, GatherSession) {
     let watch_status = status.clone();
     glib::timeout_add_local(std::time::Duration::from_millis(700), move || {
         let mut slot = watch_child.lock().expect("gather child mutex");
-        if let Some(child) = slot.as_mut() {
-            if let Ok(Some(_)) = child.process.try_wait() {
-                *slot = None;
-                watch_status.set_text("Helper exited");
-            }
+        if let Some(child) = slot.as_mut()
+            && let Ok(Some(_)) = child.process.try_wait()
+        {
+            *slot = None;
+            watch_status.set_text("Helper exited");
         }
         glib::ControlFlow::Continue
     });
@@ -250,7 +263,17 @@ pub fn build_page() -> (GtkBox, GatherSession) {
 }
 
 fn number_field(label: &str, value: f64, max: f64, min: f64) -> (Label, SpinButton) {
-    let adjustment = Adjustment::new(value, min, max, 1.0, 1.0, 0.0);
+    number_field_step(label, value, min, max, 1.0)
+}
+
+fn number_field_step(
+    label: &str,
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+) -> (Label, SpinButton) {
+    let adjustment = Adjustment::new(value, min, max, step, step * 10.0, 0.0);
     let spin = SpinButton::new(Some(&adjustment), 0.0, 0);
     spin.set_width_request(90);
     (Label::new(Some(label)), spin)
@@ -261,24 +284,10 @@ fn signal(process: &Child, signal: libc::c_int) {
     unsafe { libc::kill(process.id() as libc::pid_t, signal) };
 }
 
-fn send_settings(
-    process: &Child,
-    columns: f64,
-    rows: f64,
-    hold: f64,
-    pattern: PatternKind,
-) -> std::result::Result<(), String> {
+fn send_settings(process: &Child, config: &GatherConfig) -> std::result::Result<(), String> {
     // The display name is already known to the helper; only the editable
     // options need to be transferred.
-    let config = GatherConfig::new(
-        String::new(),
-        columns as u32,
-        rows as u32,
-        hold as u64,
-        pattern,
-    );
-    let path =
-        GatherConfig::control_path(process.id() as u32).map_err(|error| format!("{error:#}"))?;
+    let path = GatherConfig::control_path(process.id()).map_err(|error| format!("{error:#}"))?;
     std::fs::write(&path, config.control_line())
         .map_err(|error| format!("{}: {error}", path.display()))
 }

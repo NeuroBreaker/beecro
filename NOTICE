@@ -2,12 +2,16 @@ Attribution
 ===========
 
 The movement patterns in src/core/patterns.rs (Snake, Lines, Squares,
-Diamonds, Fork) are adapted from Natro Macro:
+Diamonds, Fork) and the full-backpack respawn/travel route in
+src/core/route.rs (spawn slot moves, hive-to-ramp walk, Pine Tree Field walk
+path) are adapted from Natro Macro:
 
     https://github.com/NatroTeam/NatroMacro
     Copyright (c) NatroTeam and contributors
 
 Natro Macro is distributed under the GNU General Public License v3.0
 (GPL-3.0). The pattern definitions and route structure in this project are a
-derivative of Natro Macro's patterns/*.ahk files. When redistributing this
+derivative of Natro Macro's patterns/*.ahk files, paths/gtf-pinetree.ahk and
+the movement/reset helpers in submacros/natro_macro.ahk (including
+nm_gotoRamp, nm_Reset, nm_convert and slotMove). When redistributing this
 project or a derivative work, comply with the GPL-3.0 license terms.

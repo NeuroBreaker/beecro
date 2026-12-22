@@ -75,6 +75,16 @@ ignore_events!(ZwpVirtualKeyboardV1);
 ignore_events!(ZwlrVirtualPointerManagerV1);
 ignore_events!(ZwlrVirtualPointerV1);
 
+/// Non-movement keys used by the respawn and travel sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapKey {
+    Escape,
+    R,
+    Enter,
+    E,
+    Period,
+}
+
 /// XKB keycodes looked up from a standard US layout. The virtual keyboard
 /// sends exactly these keycodes, so the compositor never has to translate
 /// between evdev and XKB numbering.
@@ -84,6 +94,11 @@ struct Keycodes {
     a: u32,
     s: u32,
     d: u32,
+    escape: u32,
+    r: u32,
+    enter: u32,
+    e: u32,
+    period: u32,
 }
 
 fn standard_keymap() -> Result<(String, Keycodes)> {
@@ -99,18 +114,23 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
     )
     .ok_or_else(|| anyhow!("could not compile a US XKB keymap"))?;
 
-    let target = [
-        ('w', xkb::Keysym::from_char('w')),
-        ('a', xkb::Keysym::from_char('a')),
-        ('s', xkb::Keysym::from_char('s')),
-        ('d', xkb::Keysym::from_char('d')),
+    let targets = [
+        xkb::Keysym::from_char('w'),
+        xkb::Keysym::from_char('a'),
+        xkb::Keysym::from_char('s'),
+        xkb::Keysym::from_char('d'),
+        xkb::Keysym::Escape,
+        xkb::Keysym::from_char('r'),
+        xkb::Keysym::Return,
+        xkb::Keysym::from_char('e'),
+        xkb::Keysym::period,
     ];
-    let mut found = [None; 4];
+    let mut found = [None; 9];
     let state = xkb::State::new(&keymap);
 
     for raw in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
         let symbols = state.key_get_syms(xkb::Keycode::new(raw));
-        for (index, (_, keysym)) in target.iter().enumerate() {
+        for (index, keysym) in targets.iter().enumerate() {
             if found[index].is_none() && symbols.contains(keysym) {
                 found[index] = Some(raw);
             }
@@ -123,10 +143,19 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         a: codes.next().context("keymap has no A key")?,
         s: codes.next().context("keymap has no S key")?,
         d: codes.next().context("keymap has no D key")?,
+        escape: codes.next().context("keymap has no Escape key")?,
+        r: codes.next().context("keymap has no R key")?,
+        enter: codes.next().context("keymap has no Enter key")?,
+        e: codes.next().context("keymap has no E key")?,
+        period: codes.next().context("keymap has no period key")?,
     };
 
     let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
     Ok((text, keycodes))
+}
+
+fn evdev_keycode(xkb_keycode: u32) -> u32 {
+    xkb_keycode.saturating_sub(8)
 }
 
 pub struct InputBackend {
@@ -238,13 +267,27 @@ impl InputBackend {
                     MovementKey::S => self.keycodes.s,
                     MovementKey::D => self.keycodes.d,
                 };
-                xkb.saturating_sub(8)
+                evdev_keycode(xkb)
             })
             .collect()
     }
 
+    fn tap_keycode(&self, key: TapKey) -> u32 {
+        let xkb = match key {
+            TapKey::Escape => self.keycodes.escape,
+            TapKey::R => self.keycodes.r,
+            TapKey::Enter => self.keycodes.enter,
+            TapKey::E => self.keycodes.e,
+            TapKey::Period => self.keycodes.period,
+        };
+        evdev_keycode(xkb)
+    }
+
     /// Press the left button once and keep it down for the whole gather run.
     pub fn hold_left_button(&mut self) -> Result<()> {
+        if self.button_held {
+            return Ok(());
+        }
         let time = self.now();
         self.pointer.motion_absolute(time, 960, 540, 1920, 1080);
         self.pointer.button(time, BTN_LEFT, ButtonState::Pressed);
@@ -295,15 +338,51 @@ impl InputBackend {
         self.button_held
     }
 
+    /// Tap a non-movement key once. Returns `true` when the full hold
+    /// finished, or `false` when `interrupted` stopped it early. The key is
+    /// released on both paths so Pause/Stop can never leave it stuck down.
+    pub fn tap_key(
+        &mut self,
+        key: TapKey,
+        hold: Duration,
+        interrupted: impl Fn() -> bool,
+    ) -> Result<bool> {
+        if interrupted() {
+            return Ok(false);
+        }
+        let keycode = self.tap_keycode(key);
+        self.keyboard.key(self.now(), keycode, 1);
+        self.connection
+            .flush()
+            .context("could not press helper key")?;
+
+        let deadline = Instant::now() + hold;
+        while Instant::now() < deadline && !interrupted() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        self.keyboard.key(self.now(), keycode, 0);
+        let release = self
+            .connection
+            .flush()
+            .context("could not release helper key");
+        let _ = self.queue.dispatch_pending(&mut self.state);
+        release?;
+        Ok(!interrupted())
+    }
+
     /// Press all keys of one path leg, hold them for `duration`, then release
     /// them. Diagonal legs hold two keys at once, like the Natro patterns do.
     pub fn walk(
         &mut self,
         keys: &[u32],
         duration: Duration,
-        interrupted: impl Fn() -> bool,
+        mut interrupted: impl FnMut() -> bool,
     ) -> Result<()> {
         self.release_keys()?;
+        if interrupted() {
+            return Ok(());
+        }
         for keycode in keys {
             self.keyboard.key(self.now(), *keycode, 1);
         }
@@ -333,22 +412,36 @@ impl Drop for InputBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::standard_keymap;
+    use super::{evdev_keycode, standard_keymap};
 
     #[test]
     fn keymap_uses_standard_keycodes() {
         let (text, codes) = standard_keymap().expect("US keymap should compile");
         assert!(text.contains("xkb_keymap"));
         assert_eq!((codes.w, codes.a, codes.s, codes.d), (25, 38, 39, 40));
+        assert_eq!(
+            (codes.escape, codes.r, codes.enter, codes.e, codes.period),
+            (9, 27, 36, 26, 60)
+        );
         // wlroots shifts virtual key events by the XKB keycode offset.
         assert_eq!(
             (
-                codes.w.saturating_sub(8),
-                codes.a.saturating_sub(8),
-                codes.s.saturating_sub(8),
-                codes.d.saturating_sub(8),
+                evdev_keycode(codes.w),
+                evdev_keycode(codes.a),
+                evdev_keycode(codes.s),
+                evdev_keycode(codes.d),
             ),
             (17, 30, 31, 32)
+        );
+        assert_eq!(
+            (
+                evdev_keycode(codes.escape),
+                evdev_keycode(codes.r),
+                evdev_keycode(codes.enter),
+                evdev_keycode(codes.e),
+                evdev_keycode(codes.period),
+            ),
+            (1, 19, 28, 18, 52)
         );
     }
 }

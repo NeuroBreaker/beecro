@@ -1,9 +1,11 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
     },
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
@@ -13,8 +15,22 @@ use signal_hook::{
 };
 
 use super::config::GatherConfig;
+use super::ocr::{self, Pollen};
 use super::patterns::{PathRunner, PatternIter};
-use super::wayland::InputBackend;
+use super::route::{self, TravelAction};
+use super::wayland::{InputBackend, TapKey};
+
+const RESPAWN_KEY_HOLD: Duration = Duration::from_millis(50);
+const RESPAWN_KEY_GAP: Duration = Duration::from_millis(300);
+const RESPAWN_WAIT: Duration = Duration::from_millis(3_000);
+const ROTATE_KEY_HOLD: Duration = Duration::from_millis(50);
+const ROTATE_KEY_GAP: Duration = Duration::from_millis(80);
+const CONVERT_KEY_HOLD: Duration = Duration::from_millis(100);
+const CONVERT_NO_OCR_WAIT: Duration = Duration::from_secs(2);
+const CONVERT_TIMEOUT: Duration = Duration::from_secs(120);
+const CONVERT_FIRST_READING_TIMEOUT: Duration = Duration::from_secs(10);
+const CONVERT_CHECK_INTERVAL_MS: u64 = 1_000;
+const OCR_ERROR_REPEAT: Duration = Duration::from_secs(60);
 
 /// Entry point of the `beecro --gather ...` helper process.
 ///
@@ -76,49 +92,142 @@ pub fn run(config: GatherConfig) -> Result<()> {
         .context("could not locate the helper control file")?;
 
     let mut input = InputBackend::connect().context("could not start input backend")?;
+    let mut ocr = OcrMonitor::spawn(config.display.clone());
+    ocr.configure(&config);
+    if config.ocr_enabled {
+        ocr.activate();
+    }
     input
         .hold_left_button()
         .context("could not hold the left mouse button")?;
 
-    let mut path = PatternIter::new(config.pattern, 6);
+    let mut pattern_iter = PatternIter::new(config.pattern, 6);
     let mut runner = PathRunner::new(config.cols, config.rows);
     let mut milliseconds_per_tile = config.hold_ms;
-    let interrupted = || stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed);
+    let mut ocr_armed = true;
+    let mut pending_transition = false;
 
     announce(&config);
 
     while !stop.load(Ordering::Relaxed) {
         if idle.load(Ordering::Relaxed) {
             input.release_all()?;
-            std::thread::sleep(Duration::from_millis(10));
+            ocr.deactivate();
+            thread::sleep(Duration::from_millis(10));
             continue;
         }
 
         if start_requested.swap(false, Ordering::Relaxed) {
-            let rebuild = apply_control_file(
-                &control_path,
-                &mut config,
-                reset_route.swap(false, Ordering::Relaxed),
-            );
+            let reset_requested = reset_route.swap(false, Ordering::Relaxed);
+            let rebuild = apply_control_file(&control_path, &mut config, reset_requested);
+            if reset_requested {
+                pending_transition = false;
+                ocr_armed = true;
+            }
             if rebuild {
-                path = PatternIter::new(config.pattern, 6);
-                runner = PathRunner::new(config.cols, config.rows);
-                milliseconds_per_tile = config.hold_ms;
+                reset_gather_route(
+                    &config,
+                    &mut pattern_iter,
+                    &mut runner,
+                    &mut milliseconds_per_tile,
+                );
                 announce(&config);
             }
+            ocr.configure(&config);
+        }
+
+        // A full backpack starts the respawn + travel sequence, and Pause in
+        // the middle of that sequence resumes it from the respawn on Start so
+        // the character never ends up halfway along a route.
+        if pending_transition {
+            ocr.deactivate();
+            match run_respawn_and_travel(
+                &mut input,
+                &mut ocr,
+                &mut ocr_armed,
+                &config,
+                &stop,
+                &idle,
+            )? {
+                TransitionResult::Completed => {
+                    pending_transition = false;
+                    reset_gather_route(
+                        &config,
+                        &mut pattern_iter,
+                        &mut runner,
+                        &mut milliseconds_per_tile,
+                    );
+                    if config.ocr_enabled {
+                        ocr.activate();
+                    }
+                    input.hold_left_button()?;
+                    eprintln!("arrived at Pine Tree Field; gathering route reset");
+                    continue;
+                }
+                TransitionResult::Interrupted => {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if reset_route.load(Ordering::Relaxed) {
+                        pending_transition = false;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if idle.load(Ordering::Relaxed) {
+            continue;
         }
 
         if !input.button_held() {
             input.hold_left_button()?;
         }
+        if config.ocr_enabled && !ocr.is_active() {
+            ocr.activate();
+        }
 
-        let step = runner.plan(path.next().expect("patterns repeat forever"));
+        if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
+            log_full_backpack(pollen);
+            ocr.deactivate();
+            input.release_all()?;
+            pending_transition = true;
+            continue;
+        }
+
+        let step = runner.plan(pattern_iter.next().expect("patterns repeat forever"));
         let keycodes = input.keycodes(&step.keys);
         let duration =
             Duration::from_millis((step.tiles * milliseconds_per_tile as f32).max(1.0) as u64);
-        input.walk(&keycodes, duration, &interrupted)?;
+
+        let mut full_pollen = None;
+        {
+            let mut poll = || {
+                if stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed) {
+                    return true;
+                }
+                if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
+                    full_pollen = Some(pollen);
+                    return true;
+                }
+                false
+            };
+            input.walk(&keycodes, duration, &mut poll)?;
+        }
+
+        if let Some(pollen) = full_pollen {
+            log_full_backpack(pollen);
+            ocr.deactivate();
+            input.release_all()?;
+            pending_transition = true;
+            continue;
+        }
     }
 
+    ocr.deactivate();
     let _ = std::fs::remove_file(&control_path);
     input
         .release_all()
@@ -136,6 +245,173 @@ fn announce(config: &GatherConfig) {
         config.pattern.label(),
         config.hold_ms
     );
+}
+
+fn reset_gather_route(
+    config: &GatherConfig,
+    pattern_iter: &mut PatternIter,
+    runner: &mut PathRunner,
+    milliseconds_per_tile: &mut u64,
+) {
+    *pattern_iter = PatternIter::new(config.pattern, 6);
+    *runner = PathRunner::new(config.cols, config.rows);
+    *milliseconds_per_tile = config.hold_ms;
+}
+
+fn log_full_backpack(pollen: Pollen) {
+    eprintln!(
+        "backpack full at {:.1}% ({}/{}), respawning and traveling to Pine Tree Field",
+        pollen.percent(),
+        pollen.current,
+        pollen.capacity
+    );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TransitionResult {
+    Completed,
+    Interrupted,
+}
+
+fn wait_interrupted(duration: Duration, interrupted: &impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + duration;
+    loop {
+        if interrupted() {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        thread::sleep((deadline - now).min(Duration::from_millis(5)));
+    }
+}
+
+fn run_respawn_and_travel(
+    input: &mut InputBackend,
+    ocr: &mut OcrMonitor,
+    ocr_armed: &mut bool,
+    config: &GatherConfig,
+    stop: &AtomicBool,
+    idle: &AtomicBool,
+) -> Result<TransitionResult> {
+    let interrupted = || stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed);
+    input.release_all()?;
+    if interrupted() {
+        return Ok(TransitionResult::Interrupted);
+    }
+
+    for (key, after) in [
+        (TapKey::Escape, RESPAWN_KEY_GAP),
+        (TapKey::R, RESPAWN_KEY_GAP),
+        (TapKey::Enter, RESPAWN_WAIT),
+    ] {
+        if !input.tap_key(key, RESPAWN_KEY_HOLD, interrupted)? {
+            return Ok(TransitionResult::Interrupted);
+        }
+        if wait_interrupted(after, &interrupted) {
+            return Ok(TransitionResult::Interrupted);
+        }
+    }
+
+    for action in route::respawn_to_pine_tree(config.hive_slot) {
+        if interrupted() {
+            return Ok(TransitionResult::Interrupted);
+        }
+        match action {
+            TravelAction::Walk { keys, tiles } => {
+                let keycodes = input.keycodes(keys);
+                let duration =
+                    Duration::from_millis((tiles * config.hold_ms as f32).max(1.0) as u64);
+                input.walk(&keycodes, duration, &interrupted)?;
+            }
+            TravelAction::RotateRight(taps) => {
+                for _ in 0..taps {
+                    if !input.tap_key(TapKey::Period, ROTATE_KEY_HOLD, interrupted)? {
+                        return Ok(TransitionResult::Interrupted);
+                    }
+                    if wait_interrupted(ROTATE_KEY_GAP, &interrupted) {
+                        return Ok(TransitionResult::Interrupted);
+                    }
+                }
+            }
+            TravelAction::ConvertPollen => {
+                if !input.tap_key(TapKey::E, CONVERT_KEY_HOLD, interrupted)? {
+                    return Ok(TransitionResult::Interrupted);
+                }
+                if wait_for_conversion(ocr, config, ocr_armed, &interrupted) {
+                    return Ok(TransitionResult::Interrupted);
+                }
+            }
+        }
+    }
+
+    if interrupted() {
+        return Ok(TransitionResult::Interrupted);
+    }
+    Ok(TransitionResult::Completed)
+}
+
+/// Wait until OCR sees the backpack nearly empty after the interact key
+/// started pollen conversion at the hive.
+///
+/// Returns `true` if Pause/Stop interrupted the wait. OCR runs on its own
+/// thread here too, with a short interval so a long configured gather OCR
+/// interval cannot delay departure. If OCR fails or the counter never drops,
+/// the wait is bounded and travel continues instead of hanging forever.
+fn wait_for_conversion(
+    ocr: &mut OcrMonitor,
+    config: &GatherConfig,
+    ocr_armed: &mut bool,
+    interrupted: &impl Fn() -> bool,
+) -> bool {
+    if interrupted() {
+        return true;
+    }
+    if !config.ocr_enabled {
+        return wait_interrupted(CONVERT_NO_OCR_WAIT, interrupted);
+    }
+
+    ocr.set_interval_ms(config.ocr_interval_ms.min(CONVERT_CHECK_INTERVAL_MS));
+    ocr.activate();
+    let started = Instant::now();
+    let mut saw_reading = false;
+    let mut finished = false;
+
+    while !interrupted() {
+        let _ = ocr.poll(config, ocr_armed);
+        if let Some(pollen) = ocr.last_reading() {
+            saw_reading = true;
+            // Conversion should empty the backpack; allow a tiny OCR noise
+            // margin so a misread digit in `0/...` is not treated as pollen.
+            if pollen.percent() <= 1.0 {
+                finished = true;
+                break;
+            }
+        }
+
+        let elapsed = started.elapsed();
+        if !saw_reading && elapsed >= CONVERT_FIRST_READING_TIMEOUT {
+            eprintln!("OCR did not report conversion progress; continuing to travel");
+            break;
+        }
+        if saw_reading && elapsed >= CONVERT_TIMEOUT {
+            eprintln!(
+                "backpack still full after {} s conversion wait; continuing to travel",
+                CONVERT_TIMEOUT.as_secs()
+            );
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    ocr.deactivate();
+    // Restore the normal gather OCR interval (and enabled switch).
+    ocr.configure(config);
+    if finished {
+        eprintln!("backpack converted, continuing to Pine Tree Field");
+    }
+    interrupted()
 }
 
 /// Reads the settings left by the GUI and applies them to `config`.
@@ -164,5 +440,217 @@ fn apply_control_file(
             eprintln!("ignoring invalid control settings: {error:#}");
             reset_requested
         }
+    }
+}
+
+enum OcrEvent {
+    Reading { epoch: u64, pollen: Pollen },
+    Failure { epoch: u64, message: String },
+}
+
+/// Background Pollen OCR monitor.
+///
+/// The worker owns the blocking `grim`/`tesseract` calls so gathering never
+/// pauses while a screenshot is being read. The main loop polls the receiver
+/// between path legs and inside `InputBackend::walk`, so a full backpack is
+/// noticed even during a long held leg. An epoch counter discards results
+/// that were captured before Pause/Stop or before a transition.
+struct OcrMonitor {
+    active: Arc<AtomicBool>,
+    enabled: Arc<AtomicBool>,
+    interval_ms: Arc<AtomicU64>,
+    epoch: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    receiver: mpsc::Receiver<OcrEvent>,
+    last_reading: Option<Pollen>,
+    last_error: Option<(String, Instant)>,
+}
+
+impl OcrMonitor {
+    fn spawn(display: String) -> Self {
+        let active = Arc::new(AtomicBool::new(false));
+        let enabled = Arc::new(AtomicBool::new(true));
+        let interval_ms = Arc::new(AtomicU64::new(crate::core::config::DEFAULT_OCR_INTERVAL_MS));
+        let epoch = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel();
+
+        let worker_active = Arc::clone(&active);
+        let worker_enabled = Arc::clone(&enabled);
+        let worker_interval = Arc::clone(&interval_ms);
+        let worker_epoch = Arc::clone(&epoch);
+        let worker_cancel = Arc::clone(&cancel);
+        thread::spawn(move || {
+            ocr_worker(
+                display,
+                worker_active,
+                worker_enabled,
+                worker_interval,
+                worker_epoch,
+                worker_cancel,
+                sender,
+            );
+        });
+
+        Self {
+            active,
+            enabled,
+            interval_ms,
+            epoch,
+            cancel,
+            receiver,
+            last_reading: None,
+            last_error: None,
+        }
+    }
+
+    fn configure(&mut self, config: &GatherConfig) {
+        self.enabled.store(config.ocr_enabled, Ordering::Relaxed);
+        self.interval_ms
+            .store(config.ocr_interval_ms, Ordering::Relaxed);
+        if !config.ocr_enabled {
+            self.deactivate();
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.active.load(Ordering::Relaxed)
+    }
+
+    fn set_interval_ms(&mut self, interval_ms: u64) {
+        self.interval_ms
+            .store(interval_ms.clamp(500, 300_000), Ordering::Relaxed);
+    }
+
+    fn last_reading(&self) -> Option<Pollen> {
+        self.last_reading
+    }
+
+    fn activate(&mut self) {
+        if self.active.load(Ordering::Relaxed) {
+            return;
+        }
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+        while self.receiver.try_recv().is_ok() {}
+        self.last_reading = None;
+        self.active.store(true, Ordering::Relaxed);
+    }
+
+    fn deactivate(&mut self) {
+        if !self.active.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        self.epoch.fetch_add(1, Ordering::Relaxed);
+        self.last_reading = None;
+    }
+
+    /// Drain OCR results and return the reading that should trigger a reset.
+    ///
+    /// The trigger is armed once per full/empty cycle: after a full reading
+    /// fires, another full reading is ignored until OCR observes the backpack
+    /// below the threshold. This prevents an endless respawn loop if the
+    /// backpack remains full (for example because resetting does not convert
+    /// the pollen).
+    fn poll(&mut self, config: &GatherConfig, armed: &mut bool) -> Option<Pollen> {
+        let epoch = self.epoch.load(Ordering::Relaxed);
+        loop {
+            match self.receiver.try_recv() {
+                Ok(OcrEvent::Reading {
+                    epoch: event_epoch,
+                    pollen,
+                }) if event_epoch == epoch => {
+                    self.last_error = None;
+                    self.last_reading = Some(pollen);
+                    if pollen.is_full(config.full_percent) {
+                        if *armed {
+                            *armed = false;
+                            return Some(pollen);
+                        }
+                    } else {
+                        *armed = true;
+                    }
+                }
+                Ok(OcrEvent::Failure {
+                    epoch: event_epoch,
+                    message,
+                }) if event_epoch == epoch => {
+                    self.log_error(message);
+                }
+                Ok(_) => {}
+                Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => return None,
+            }
+        }
+    }
+
+    fn log_error(&mut self, message: String) {
+        let now = Instant::now();
+        let should_log = match &self.last_error {
+            Some((_, at)) => now.duration_since(*at) >= OCR_ERROR_REPEAT,
+            None => true,
+        };
+        if should_log {
+            eprintln!("OCR unavailable: {message}");
+            self.last_error = Some((message, now));
+        }
+    }
+}
+
+impl Drop for OcrMonitor {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+fn ocr_worker(
+    display: String,
+    active: Arc<AtomicBool>,
+    enabled: Arc<AtomicBool>,
+    interval_ms: Arc<AtomicU64>,
+    epoch: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    sender: mpsc::Sender<OcrEvent>,
+) {
+    let mut last_capture: Option<Instant> = None;
+    let mut was_running = false;
+
+    while !cancel.load(Ordering::Relaxed) {
+        let running = active.load(Ordering::Relaxed) && enabled.load(Ordering::Relaxed);
+        if !running {
+            was_running = false;
+            last_capture = None;
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        if !was_running {
+            was_running = true;
+            last_capture = None;
+        }
+
+        if let Some(last) = last_capture {
+            let interval =
+                Duration::from_millis(interval_ms.load(Ordering::Relaxed).clamp(500, 300_000));
+            let now = Instant::now();
+            let due = last + interval;
+            if now < due {
+                thread::sleep((due - now).min(Duration::from_millis(20)));
+                continue;
+            }
+        }
+
+        let run_epoch = epoch.load(Ordering::Relaxed);
+        let event = match ocr::capture_pollen(&display) {
+            Ok(pollen) => OcrEvent::Reading {
+                epoch: run_epoch,
+                pollen,
+            },
+            Err(error) => OcrEvent::Failure {
+                epoch: run_epoch,
+                message: format!("{error:#}"),
+            },
+        };
+        if sender.send(event).is_err() {
+            break;
+        }
+        last_capture = Some(Instant::now());
     }
 }

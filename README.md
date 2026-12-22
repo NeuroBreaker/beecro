@@ -12,9 +12,10 @@ Because all input goes to the nested compositor — not to the desktop session �
 the game keeps gathering while you use your real desktop for something else.
 
 The gather helper is a standalone process (`beecro --gather ...`). Pause and
-Stop only tell it to release the pressed key and the mouse button — the helper
-and its virtual devices stay alive until the application exits. This avoids
-reinstalling the keymap in Nightcap on every Start, which could crash the game.
+Stop only tell it to release the pressed keyboard keys and the mouse button —
+the helper and its virtual devices stay alive until the application exits.
+This avoids reinstalling the keymap in Nightcap on every Start, which could
+crash the game.
 
 ## Gather patterns
 
@@ -37,7 +38,55 @@ The character starts in the middle of the configured field. If a leg would
 cross an edge, its keys are mirrored and the leg is walked in the opposite
 direction, so the macro never leaves the `Columns × Rows` field.
 
-The left mouse button is held for the entire time the helper is running.
+The left mouse button is held while gathering.
+
+## Full backpack detection and Pine Tree Field
+
+While gathering, the helper periodically reads the **Pollen** counter from the
+top-centre HUD with `grim` and `tesseract`:
+
+```
+Pollen <current>/<capacity>
+```
+
+Installing `grim` and `tesseract` (with the `eng` traineddata) is required for
+this feature. If a tool is missing or the reading fails, gathering continues
+and the helper logs a throttled warning instead of crashing.
+
+**Detect full backpack (OCR)** enables the check. **OCR every (ms)** controls
+how often the screen is read and **Full at (%)** is the fill level that
+triggers the reset; **Hive slot** (1–6) tells the travel route which hive slot
+belongs to the character. A higher **Full at (%)** triggers later (100 means
+literally full). OCR runs in a background thread so it never blocks or changes
+the timing of movement keys.
+
+When the backpack reaches the threshold, the helper:
+
+1. stops the current pattern leg and releases all movement keys and the left
+   mouse button;
+2. sends `Esc`, `R`, `Enter` with pauses to respawn the character, then waits
+   for the respawn;
+3. walks from the spawn point to the selected hive slot and presses `E` to
+   convert the full backpack into honey. With OCR enabled it then waits for the
+   Pollen counter to drop to nearly empty (checking at least once per second,
+   bounded to 120 s so a missing reading cannot block travel); with OCR disabled
+   it pauses briefly instead;
+4. walks from the hive to the ramp and along the Natro Macro walk route to
+   **Pine Tree Field** (`gtf-pinetree.ahk`; tile distances scale with
+   **Hold (ms)**);
+5. re-presses the left mouse button, resets the gather route and continues the
+   configured pattern from the centre of the field.
+
+OCR only re-arms its full-backpack trigger after a reading below the threshold,
+so a stuck counter after conversion cannot cause an endless respawn loop. The
+travel route assumes the default `Walk` move method and the standard camera
+direction after a fresh respawn.
+
+**Pause** or **Stop** during the respawn/travel sequence immediately releases
+all input. After a **Pause**, the next **Start** restarts the sequence from the
+respawn so the character cannot end up halfway along the route. After a
+**Stop**, the transition is cancelled and the usual route/settings reset
+applies.
 
 ## Usage
 
@@ -45,30 +94,34 @@ Install `sway`, `bwrap` and the Nightcap executable, then run Beecro in a
 Wayland session:
 
 1. Press **Connect** to start the nested compositor and the game.
-2. Adjust **Columns**, **Rows**, **Hold** and **Pattern** on the Gather page.
-   **Columns** and **Rows** describe the field size, **Hold** is the time per
-   tile — tune it to the movement speed of your character. Keys follow one
-   another without any idle delay.
+2. Adjust **Columns**, **Rows**, **Hold**, **Pattern**, **Hive slot** and the
+   OCR options on the Gather page. **Columns** and **Rows** describe the field
+   size, **Hold** is the time per tile — tune it to the movement speed of your
+   character. Keys follow one another without any idle delay.
 3. Press **Start** to begin gathering, **Pause** or **Stop** to release the
    input. **Pause** keeps the current route position, while **Stop** also
    resets it. Both keep the helper (and its virtual devices) alive; the next
-   **Start** applies the current **Columns**, **Rows**, **Hold** and
-   **Pattern** values from the page without recreating the game's keymap.
+   **Start** applies all current values from the page without recreating the
+   game's keymap.
 
 The helper can also be started directly from the command line:
 
 ```
-beecro --gather <WAYLAND_DISPLAY> <columns> <rows> <hold_ms> <pattern>
+beecro --gather <WAYLAND_DISPLAY> <columns> <rows> <hold_ms> <pattern> \
+       [hive_slot] [ocr_interval_ms] [full_percent] [on|off]
 ```
 
-For example, `beecro --gather wayland-1 6 5 320 Snake`.
+For example, `beecro --gather wayland-1 6 5 320 Snake 6 5000 100 off` disables
+OCR, while the shorter `beecro --gather wayland-1 6 5 320 Snake` enables it
+with the defaults (hive slot 6, OCR every 5000 ms, full at 100%).
 
-The field is intentionally a fixed, bounded pattern: Beecro does not inspect
-the game screen or make AI decisions.
+The movement patterns are bounded to the configured field. The only screen
+inspection is the OCR reading of the Pollen counter; no automated game
+decisions are made beyond the configured full-backpack reset/travel.
 
 ## Credits and license
 
-Pattern routes are adapted from [Natro Macro](https://github.com/NatroTeam/NatroMacro),
-which is licensed under GPL-3.0. See `NOTICE` for details. If you distribute a
-derived version of this project, the GPL-3.0 obligations for the adapted
-pattern logic apply.
+Pattern routes and the Pine Tree Field travel/respawn logic are adapted from
+[Natro Macro](https://github.com/NatroTeam/NatroMacro), which is licensed under
+GPL-3.0. See `NOTICE` for details. If you distribute a derived version of this
+project, the GPL-3.0 obligations for the adapted logic apply.
