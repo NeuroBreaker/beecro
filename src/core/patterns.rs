@@ -6,6 +6,8 @@
 //! the AHK implementation itself is not copied. Distances are expressed in
 //! tiles and turned into key-hold durations by the input backend.
 
+use std::time::Duration;
+
 use crate::core::navigate::MovementKey;
 
 const NONE: &[MovementKey] = &[];
@@ -18,33 +20,104 @@ const SOUTH_EAST: &[MovementKey] = &[MovementKey::S, MovementKey::D];
 const SOUTH_WEST: &[MovementKey] = &[MovementKey::S, MovementKey::A];
 const NORTH_WEST: &[MovementKey] = &[MovementKey::W, MovementKey::A];
 
+const AURYN_BASE_TILES: f32 = 175.0 * 9.0 / 2000.0 * 1.1;
+const AURYN_LEGS: [(&[MovementKey], f32); 48] = [
+    (NORTH, 1.0),
+    (NORTH_WEST, 1.4),
+    (WEST, 1.0),
+    (SOUTH_WEST, 4.2),
+    (WEST, 1.0),
+    (NORTH_WEST, 1.4),
+    (NORTH, 1.0),
+    (NORTH_EAST, 1.4),
+    (EAST, 1.0),
+    (SOUTH_EAST, 4.2),
+    (EAST, 1.0),
+    (NORTH_EAST, 1.4),
+    (NORTH, 2.0),
+    (NORTH_WEST, 2.8),
+    (WEST, 2.0),
+    (SOUTH_WEST, 2.8),
+    (SOUTH, 2.0),
+    (SOUTH_EAST, 2.8),
+    (EAST, 2.0),
+    (NORTH_EAST, 2.8),
+    (NORTH, 2.0),
+    (NORTH_WEST, 2.8),
+    (WEST, 2.0),
+    (SOUTH_WEST, 2.8),
+    (SOUTH, 1.0),
+    (SOUTH_EAST, 1.4),
+    (EAST, 1.0),
+    (NORTH_EAST, 4.2),
+    (EAST, 1.0),
+    (SOUTH_EAST, 1.4),
+    (SOUTH, 1.0),
+    (SOUTH_WEST, 1.4),
+    (WEST, 1.0),
+    (NORTH_WEST, 1.4),
+    (WEST, 1.0),
+    (SOUTH_WEST, 1.4),
+    (SOUTH, 2.0),
+    (SOUTH_EAST, 2.8),
+    (EAST, 2.0),
+    (NORTH_EAST, 2.8),
+    (NORTH, 2.0),
+    (NORTH_WEST, 2.8),
+    (WEST, 2.0),
+    (SOUTH_WEST, 2.8),
+    (SOUTH, 2.0),
+    (SOUTH_EAST, 2.8),
+    (EAST, 2.0),
+    (NORTH_EAST, 2.8),
+];
+const ELOL_SPACING: f32 = 274.0 * 9.0 / 2000.0;
+const ELOL_DIAGONAL: f32 = 1094.0 * 9.0 / 2000.0;
+const FORK_GAP: f32 = 0.75;
+const FORK_DIAGONAL: f32 = FORK_GAP * std::f32::consts::SQRT_2;
+const FORK_LENGTH: f32 = (40.0 - FORK_GAP * 16.0 - FORK_DIAGONAL * 4.0) / 6.0;
+
 /// One leg of a route: which keys to hold and for how many tiles.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Step {
     pub keys: &'static [MovementKey],
     pub tiles: f32,
+    pub wait: Option<Duration>,
+    /// Natro's `Walk(..., hasteCap)` argument: Haste stacks up to this value
+    /// do not multiply speed.
+    pub haste_cap: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PatternKind {
-    #[default]
     Snake,
+    #[default]
     CornerXSnake,
     Lines,
     Squares,
     Diamonds,
     Fork,
+    Auryn,
+    Slimline,
+    SuperCat,
+    XSnake,
+    ELol,
     Stationary,
 }
 
 impl PatternKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 12] = [
         Self::Snake,
         Self::CornerXSnake,
         Self::Lines,
         Self::Squares,
         Self::Diamonds,
         Self::Fork,
+        Self::Auryn,
+        Self::Slimline,
+        Self::SuperCat,
+        Self::XSnake,
+        Self::ELol,
         Self::Stationary,
     ];
 
@@ -56,6 +129,11 @@ impl PatternKind {
             Self::Squares => "Squares",
             Self::Diamonds => "Diamonds",
             Self::Fork => "Fork",
+            Self::Auryn => "Auryn",
+            Self::Slimline => "Slimline",
+            Self::SuperCat => "SuperCat",
+            Self::XSnake => "XSnake",
+            Self::ELol => "e_lol",
             Self::Stationary => "Stationary",
         }
     }
@@ -71,6 +149,105 @@ impl PatternKind {
     }
 }
 
+/// Natro Macro field pattern size (`FieldPatternSize`): XS..XL.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PatternSize {
+    XS,
+    S,
+    #[default]
+    M,
+    L,
+    XL,
+}
+
+impl PatternSize {
+    pub const ALL: [Self; 5] = [Self::XS, Self::S, Self::M, Self::L, Self::XL];
+
+    pub fn label(self) -> &'static str {
+        self.as_str()
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::XS => "XS",
+            Self::S => "S",
+            Self::M => "M",
+            Self::L => "L",
+            Self::XL => "XL",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|size| size.as_str().eq_ignore_ascii_case(value))
+    }
+
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::XS => 0.25,
+            Self::S => 0.5,
+            Self::M => 1.0,
+            Self::L => 1.5,
+            Self::XL => 2.0,
+        }
+    }
+}
+
+/// Parameters passed by Natro Macro to `nm_gather`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatternOptions {
+    pub size: PatternSize,
+    pub reps: u32,
+    pub facing_corner: bool,
+    pub invert_fb: bool,
+    pub invert_lr: bool,
+}
+
+impl Default for PatternOptions {
+    fn default() -> Self {
+        Self {
+            size: PatternSize::M,
+            // Natro's fallback FieldPatternReps when no field defaults apply.
+            reps: 3,
+            facing_corner: false,
+            invert_fb: false,
+            invert_lr: false,
+        }
+    }
+}
+
+fn invert_keys(
+    keys: &'static [MovementKey],
+    invert_fb: bool,
+    invert_lr: bool,
+) -> &'static [MovementKey] {
+    if !invert_fb && !invert_lr {
+        return keys;
+    }
+    let mut north = keys.contains(&MovementKey::W);
+    let mut south = keys.contains(&MovementKey::S);
+    let mut west = keys.contains(&MovementKey::A);
+    let mut east = keys.contains(&MovementKey::D);
+    if invert_fb {
+        std::mem::swap(&mut north, &mut south);
+    }
+    if invert_lr {
+        std::mem::swap(&mut west, &mut east);
+    }
+    match (north, south, west, east) {
+        (true, false, false, false) => NORTH,
+        (false, true, false, false) => SOUTH,
+        (false, false, true, false) => WEST,
+        (false, false, false, true) => EAST,
+        (true, false, true, false) => NORTH_WEST,
+        (true, false, false, true) => NORTH_EAST,
+        (false, true, true, false) => SOUTH_WEST,
+        (false, true, false, true) => SOUTH_EAST,
+        _ => NONE,
+    }
+}
+
 /// Endlessly repeats the legs of a Natro-style pattern.
 ///
 /// `reps` plays the role of the `reps` variable in the AHK files: Snake and
@@ -78,253 +255,306 @@ impl PatternKind {
 /// one tile on every repetition.
 pub struct PatternIter {
     kind: PatternKind,
-    reps: u32,
+    options: PatternOptions,
     rep: u32,
-    leg: u8,
+    leg: u32,
+    cycle_finished: bool,
 }
 
 impl PatternIter {
+    #[cfg(test)]
     pub fn new(kind: PatternKind, reps: u32) -> Self {
+        Self::with_options(
+            kind,
+            PatternOptions {
+                reps,
+                ..PatternOptions::default()
+            },
+        )
+    }
+
+    pub fn with_options(kind: PatternKind, options: PatternOptions) -> Self {
         Self {
             kind,
-            reps: reps.max(1),
+            options: PatternOptions {
+                reps: options.reps.max(1),
+                ..options
+            },
             rep: 0,
             leg: 0,
+            cycle_finished: false,
         }
     }
 
-    fn legs(&self) -> u8 {
+    /// Returns whether the last yielded leg finished one full Natro pattern
+    /// script, resetting the flag.
+    pub fn take_cycle_finished(&mut self) -> bool {
+        std::mem::replace(&mut self.cycle_finished, false)
+    }
+
+    fn reps(&self) -> u32 {
+        self.options.reps
+    }
+
+    fn size(&self) -> f32 {
+        self.options.size.factor()
+    }
+
+    fn direction(&self, keys: &'static [MovementKey]) -> &'static [MovementKey] {
+        invert_keys(keys, self.options.invert_fb, self.options.invert_lr)
+    }
+
+    fn move_step(&self, keys: &'static [MovementKey], tiles: f32) -> Step {
+        self.capped_step(keys, tiles, 0)
+    }
+
+    fn capped_step(&self, keys: &'static [MovementKey], tiles: f32, haste_cap: u32) -> Step {
+        Step {
+            keys: self.direction(keys),
+            tiles,
+            wait: None,
+            haste_cap,
+        }
+    }
+
+    fn legs(&self) -> u32 {
         match self.kind {
             PatternKind::Stationary => 1,
             PatternKind::CornerXSnake => 24,
+            PatternKind::Auryn => 48,
+            PatternKind::Slimline => 3,
+            PatternKind::Fork => 6 + 4 * self.reps() + u32::from(self.options.facing_corner),
+            PatternKind::SuperCat => 8,
+            PatternKind::XSnake => 20,
+            PatternKind::ELol => 4 + 8 * self.reps(),
             _ => 4,
         }
     }
 
+    fn cycle_reps(&self) -> u32 {
+        match self.kind {
+            PatternKind::Snake | PatternKind::Lines | PatternKind::SuperCat => self.reps() * 2,
+            PatternKind::Squares
+            | PatternKind::Diamonds
+            | PatternKind::Auryn
+            | PatternKind::XSnake => self.reps(),
+            _ => 1,
+        }
+    }
+
     fn step(&self) -> Step {
-        let grow = 5.0 + (self.rep + 1) as f32;
-        let long = 11.0;
+        let size = self.size();
+        let reps = self.reps() as f32;
+        let sqrt2 = std::f32::consts::SQRT_2;
 
         match self.kind {
             PatternKind::Snake => {
-                // Natro's Snake: long sideways lines, one tile forward/back
-                // between them. Odd repetitions mirror the route around the
-                // centre ("away from center" half of the AHK file).
-                let mirror = self.rep % 2 == 1;
-                let sideways = if mirror { WEST } else { EAST };
-                let inward = if mirror { NORTH } else { SOUTH };
+                // Two `reps` passes: forward then "away from center" back.
+                let away = self.rep >= self.reps();
+                let inward = if away { SOUTH } else { NORTH };
                 match self.leg {
-                    0 => Step {
-                        keys: sideways,
-                        tiles: long,
-                    },
-                    1 => Step {
-                        keys: inward,
-                        tiles: 1.0,
-                    },
-                    2 => Step {
-                        keys: if mirror { EAST } else { WEST },
-                        tiles: long,
-                    },
-                    _ => Step {
-                        keys: inward,
-                        tiles: 1.0,
-                    },
+                    0 => self.move_step(WEST, 11.0 * size),
+                    1 => self.move_step(inward, 1.0),
+                    2 => self.move_step(EAST, 11.0 * size),
+                    _ => self.move_step(inward, 1.0),
                 }
             }
             PatternKind::CornerXSnake => {
-                // Natro's CornerXSnake: 24 fixed legs starting from a field
-                // corner, with two diagonal crossings and two `reps`-sized
-                // connectors.
-                let diagonal = 8.0 * std::f32::consts::SQRT_2;
-                let short_diagonal = 4.0 * std::f32::consts::SQRT_2;
-                let reps = self.reps as f32;
+                // Natro's CornerXSnake: 24 fixed legs with two diagonal
+                // crossings and two `reps`-sized connectors.
+                let long_diagonal = 8.0 * size * sqrt2;
+                let short_diagonal = 4.0 * size * sqrt2;
                 match self.leg {
-                    0 => Step {
-                        keys: WEST,
-                        tiles: 4.0,
-                    },
-                    1 => Step {
-                        keys: NORTH,
-                        tiles: 2.0,
-                    },
-                    2 => Step {
-                        keys: EAST,
-                        tiles: 8.0,
-                    },
-                    3 => Step {
-                        keys: NORTH,
-                        tiles: 2.0,
-                    },
-                    4 => Step {
-                        keys: WEST,
-                        tiles: 8.0,
-                    },
-                    5 => Step {
-                        keys: SOUTH_EAST,
-                        tiles: diagonal,
-                    },
-                    6 => Step {
-                        keys: WEST,
-                        tiles: 8.0,
-                    },
-                    7 => Step {
-                        keys: NORTH,
-                        tiles: 2.0,
-                    },
-                    8 => Step {
-                        keys: EAST,
-                        tiles: 8.0,
-                    },
-                    9 => Step {
-                        keys: NORTH,
-                        tiles: 16.7,
-                    },
-                    10 => Step {
-                        keys: EAST,
-                        tiles: 6.0 + reps,
-                    },
-                    11 => Step {
-                        keys: NORTH_EAST,
-                        tiles: 3.0,
-                    },
-                    12 => Step {
-                        keys: WEST,
-                        tiles: 2.0 + reps,
-                    },
-                    13 => Step {
-                        keys: SOUTH,
-                        tiles: 5.0,
-                    },
-                    14 => Step {
-                        keys: WEST,
-                        tiles: 8.0,
-                    },
-                    15 => Step {
-                        keys: SOUTH,
-                        tiles: 2.0,
-                    },
-                    16 => Step {
-                        keys: EAST,
-                        tiles: 8.0,
-                    },
-                    17 => Step {
-                        keys: SOUTH,
-                        tiles: 2.0,
-                    },
-                    18 => Step {
-                        keys: WEST,
-                        tiles: 8.0,
-                    },
-                    19 => Step {
-                        keys: SOUTH,
-                        tiles: 2.0,
-                    },
-                    20 => Step {
-                        keys: EAST,
-                        tiles: 8.0,
-                    },
-                    21 => Step {
-                        keys: SOUTH,
-                        tiles: 3.0,
-                    },
-                    22 => Step {
-                        keys: WEST,
-                        tiles: 8.0,
-                    },
-                    _ => Step {
-                        keys: NORTH_EAST,
-                        tiles: short_diagonal,
-                    },
+                    0 => self.move_step(WEST, 4.0 * size),
+                    1 => self.move_step(NORTH, 2.0 * size),
+                    2 => self.move_step(EAST, 8.0 * size),
+                    3 => self.move_step(NORTH, 2.0 * size),
+                    4 => self.move_step(WEST, 8.0 * size),
+                    5 => self.move_step(SOUTH_EAST, long_diagonal),
+                    6 => self.move_step(WEST, 8.0 * size),
+                    7 => self.move_step(NORTH, 2.0 * size),
+                    8 => self.move_step(EAST, 8.0 * size),
+                    9 => self.move_step(NORTH, 6.7 * size + 10.0),
+                    10 => self.move_step(EAST, 6.0 + reps),
+                    11 => self.move_step(NORTH_EAST, 3.0),
+                    12 => self.move_step(WEST, 2.0 + reps),
+                    13 => self.move_step(SOUTH, 5.0),
+                    14 => self.move_step(WEST, 8.0 * size),
+                    15 => self.move_step(SOUTH, 2.0 * size),
+                    16 => self.move_step(EAST, 8.0 * size),
+                    17 => self.move_step(SOUTH, 2.0 * size),
+                    18 => self.move_step(WEST, 8.0 * size),
+                    19 => self.move_step(SOUTH, 2.0 * size),
+                    20 => self.move_step(EAST, 8.0 * size),
+                    21 => self.move_step(SOUTH, 3.0 * size),
+                    22 => self.move_step(WEST, 8.0 * size),
+                    _ => self.move_step(NORTH_EAST, short_diagonal),
                 }
             }
             PatternKind::Lines => {
-                // The same comb rotated by 90 degrees.
-                let mirror = self.rep % 2 == 1;
-                let along = if mirror { SOUTH } else { NORTH };
-                let sideways = if mirror { WEST } else { EAST };
+                // Two `reps` passes: west then "away from center" back east.
+                let away = self.rep >= self.reps();
+                let sideways = if away { EAST } else { WEST };
                 match self.leg {
-                    0 => Step {
-                        keys: along,
-                        tiles: long,
-                    },
-                    1 => Step {
-                        keys: sideways,
-                        tiles: 1.0,
-                    },
-                    2 => Step {
-                        keys: if mirror { NORTH } else { SOUTH },
-                        tiles: long,
-                    },
-                    _ => Step {
-                        keys: sideways,
-                        tiles: 1.0,
-                    },
+                    0 => self.move_step(NORTH, 11.0 * size),
+                    1 => self.move_step(sideways, 1.0),
+                    2 => self.move_step(SOUTH, 11.0 * size),
+                    _ => self.move_step(sideways, 1.0),
                 }
             }
-            PatternKind::Squares => match self.leg {
-                0 => Step {
-                    keys: NORTH,
-                    tiles: grow,
-                },
-                1 => Step {
-                    keys: EAST,
-                    tiles: grow,
-                },
-                2 => Step {
-                    keys: SOUTH,
-                    tiles: grow,
-                },
-                _ => Step {
-                    keys: WEST,
-                    tiles: grow,
-                },
-            },
-            PatternKind::Diamonds => match self.leg {
-                0 => Step {
-                    keys: NORTH_EAST,
-                    tiles: grow,
-                },
-                1 => Step {
-                    keys: SOUTH_EAST,
-                    tiles: grow,
-                },
-                2 => Step {
-                    keys: SOUTH_WEST,
-                    tiles: grow,
-                },
-                _ => Step {
-                    keys: NORTH_WEST,
-                    tiles: grow,
-                },
-            },
-            PatternKind::Fork => {
-                // Natro's Fork: tight parallel forward/back lines.
-                let mirror = self.rep % 2 == 1;
-                let along = if mirror { SOUTH } else { NORTH };
-                let back = if mirror { NORTH } else { SOUTH };
+            PatternKind::Squares => {
+                let grow = 5.0 * size + (self.rep + 1) as f32;
                 match self.leg {
-                    0 => Step {
-                        keys: along,
-                        tiles: 8.0,
-                    },
-                    1 => Step {
-                        keys: EAST,
-                        tiles: 1.0,
-                    },
-                    2 => Step {
-                        keys: back,
-                        tiles: 8.0,
-                    },
-                    _ => Step {
-                        keys: EAST,
-                        tiles: 1.0,
-                    },
+                    0 => self.move_step(NORTH, grow),
+                    1 => self.move_step(WEST, grow),
+                    2 => self.move_step(SOUTH, grow),
+                    _ => self.move_step(EAST, grow),
+                }
+            }
+            PatternKind::Diamonds => {
+                let grow = 5.0 * size + (self.rep + 1) as f32;
+                match self.leg {
+                    0 => self.move_step(NORTH_WEST, grow),
+                    1 => self.move_step(NORTH_EAST, grow),
+                    2 => self.move_step(SOUTH_EAST, grow),
+                    _ => self.move_step(SOUTH_WEST, grow),
+                }
+            }
+            PatternKind::Fork => {
+                let diagonal = FORK_DIAGONAL * 2.0;
+                let mut index = self.leg;
+                if self.options.facing_corner {
+                    if index == 0 {
+                        // Natro uses FwdKey directly here, bypassing invert FB/LR.
+                        return Step {
+                            keys: NORTH,
+                            tiles: 1.5,
+                            wait: None,
+                            haste_cap: 10,
+                        };
+                    }
+                    index -= 1;
+                }
+                match index {
+                    0 => self.move_step(SOUTH_WEST, diagonal),
+                    1 => self.move_step(WEST, ((reps - 1.0) * 4.0 + 2.0) * FORK_GAP),
+                    2 => self.move_step(NORTH_WEST, diagonal),
+                    body_leg => {
+                        let after = body_leg - 3;
+                        let body = 4 * self.reps();
+                        let length = FORK_LENGTH * size;
+                        if after < body {
+                            match after % 4 {
+                                0 => self.capped_step(NORTH, length, 99),
+                                2 => self.capped_step(SOUTH, length, 99),
+                                _ => self.move_step(EAST, FORK_GAP * 2.0),
+                            }
+                        } else {
+                            match after - body {
+                                0 => self.capped_step(NORTH, length, 99),
+                                1 => self.move_step(EAST, FORK_GAP * 2.0),
+                                _ => self.capped_step(SOUTH, length, 99),
+                            }
+                        }
+                    }
+                }
+            }
+            PatternKind::Auryn => {
+                let (keys, multiplier) = AURYN_LEGS[self.leg as usize];
+                let a_index = (self.rep + 1) as f32;
+                self.move_step(keys, AURYN_BASE_TILES * size * a_index * multiplier)
+            }
+            PatternKind::Slimline => match self.leg {
+                0 => self.move_step(WEST, 4.0 * size + reps * 0.1 - 0.1),
+                1 => self.move_step(EAST, 8.0 * size),
+                _ => self.move_step(WEST, 4.0 * size),
+            },
+            PatternKind::SuperCat => {
+                let east = self.rep >= self.reps();
+                let side = if east { EAST } else { WEST };
+                match self.leg {
+                    0 => self.move_step(side, 1.25 * size),
+                    1 => self.capped_step(NORTH, 7.0 * size, 10),
+                    2 => {
+                        let tiles = if east { 1.0 } else { 1.25 } * size;
+                        self.move_step(side, tiles)
+                    }
+                    3 => self.capped_step(SOUTH, 6.66 * size, 10),
+                    4 => self.move_step(side, 1.25 * size),
+                    5 => self.capped_step(NORTH, 7.0 * size, 10),
+                    6 => {
+                        let tiles = if east { 1.25 } else { 2.0 } * size;
+                        self.move_step(side, tiles)
+                    }
+                    _ => self.capped_step(SOUTH, 6.5 * size, 10),
+                }
+            }
+            PatternKind::XSnake => {
+                let long_diagonal = 8.0 * size * sqrt2;
+                let short_diagonal = 4.0 * size * sqrt2;
+                match self.leg {
+                    0 => self.move_step(WEST, 4.0 * size),
+                    1 => self.move_step(NORTH, 2.0 * size),
+                    2 => self.move_step(EAST, 8.0 * size),
+                    3 => self.move_step(NORTH, 2.0 * size),
+                    4 => self.move_step(WEST, 8.0 * size),
+                    5 => self.move_step(SOUTH_EAST, long_diagonal),
+                    6 => self.move_step(WEST, 8.0 * size),
+                    7 => self.move_step(NORTH, 2.0 * size),
+                    8 => self.move_step(EAST, 8.0 * size),
+                    9 => self.move_step(NORTH, 6.7 * size),
+                    10 => self.move_step(WEST, 8.0 * size),
+                    11 => self.move_step(SOUTH, 2.0 * size),
+                    12 => self.move_step(EAST, 8.0 * size),
+                    13 => self.move_step(SOUTH, 2.0 * size),
+                    14 => self.move_step(WEST, 8.0 * size),
+                    15 => self.move_step(SOUTH, 2.0 * size),
+                    16 => self.move_step(EAST, 8.0 * size),
+                    17 => self.move_step(SOUTH, 3.0 * size),
+                    18 => self.move_step(WEST, 8.0 * size),
+                    _ => self.move_step(NORTH_EAST, short_diagonal),
+                }
+            }
+            PatternKind::ELol => {
+                let loop1_end = 2 + 4 * self.reps();
+                let middle_start = loop1_end;
+                let loop2_start = middle_start + 2;
+                let diagonal = ELOL_DIAGONAL
+                    + if self.options.facing_corner {
+                        25.0 * 9.0 / 2000.0
+                    } else {
+                        0.0
+                    };
+                let diagonal = diagonal * size;
+                let leg = self.leg;
+                if leg == 0 {
+                    self.move_step(WEST, ELOL_SPACING * (reps * 2.0 + 1.0))
+                } else if leg == 1 {
+                    self.move_step(SOUTH, 5.0 * size)
+                } else if leg < loop1_end {
+                    match (leg - 2) % 4 {
+                        0 | 2 => self.move_step(EAST, ELOL_SPACING),
+                        1 => self.move_step(NORTH, 5.0 * size),
+                        _ => self.move_step(SOUTH, diagonal),
+                    }
+                } else if leg == middle_start {
+                    self.move_step(WEST, ELOL_SPACING * (reps * 2.0 + 0.5))
+                } else if leg == middle_start + 1 {
+                    self.move_step(NORTH, 5.0 * size)
+                } else {
+                    match (leg - loop2_start) % 4 {
+                        0 => self.move_step(EAST, ELOL_SPACING),
+                        1 => self.move_step(SOUTH, diagonal),
+                        2 => self.move_step(EAST, ELOL_SPACING * 1.5),
+                        _ => self.move_step(NORTH, 5.0 * size),
+                    }
                 }
             }
             PatternKind::Stationary => Step {
                 keys: NONE,
-                tiles: 1.0,
+                tiles: 0.0,
+                wait: Some(Duration::from_secs(10)),
+                haste_cap: 0,
             },
         }
     }
@@ -338,136 +568,44 @@ impl Iterator for PatternIter {
         self.leg += 1;
         if self.leg >= self.legs() {
             self.leg = 0;
-            self.rep = (self.rep + 1) % self.reps;
+            self.rep = (self.rep + 1) % self.cycle_reps();
+            if self.rep == 0 {
+                self.cycle_finished = true;
+            }
         }
         Some(step)
     }
 }
 
-/// A planned leg, already clipped to the field.
-#[derive(Clone, Debug)]
-pub struct PlannedStep {
-    pub keys: Vec<MovementKey>,
-    pub tiles: f32,
-}
-
-/// Keeps the generated path inside `cols x rows` tiles.
-///
-/// The character starts in the middle. If a leg would cross the edge, its
-/// keys are mirrored and the leg is walked in the opposite direction instead
-/// — so even endlessly growing patterns never leave the field.
-pub struct PathRunner {
-    x: f32,
-    y: f32,
-    cols: f32,
-    rows: f32,
-}
-
-impl PathRunner {
-    pub fn new(cols: u32, rows: u32) -> Self {
-        Self {
-            x: (cols.max(2) - 1) as f32 / 2.0,
-            y: (rows.max(2) - 1) as f32 / 2.0,
-            cols: cols.max(2) as f32 - 1.0,
-            rows: rows.max(2) as f32 - 1.0,
-        }
-    }
-
-    /// Bottom-left corner, the starting point of CornerXSnake.
-    pub fn at_bottom_left(cols: u32, rows: u32) -> Self {
-        let mut runner = Self::new(cols, rows);
-        runner.x = 0.0;
-        runner.y = runner.rows;
-        runner
-    }
-
-    fn delta(keys: &[MovementKey]) -> (f32, f32) {
-        let mut dx = 0.0;
-        let mut dy = 0.0;
-        for key in keys {
-            match key {
-                MovementKey::W => dy -= 1.0,
-                MovementKey::S => dy += 1.0,
-                MovementKey::A => dx -= 1.0,
-                MovementKey::D => dx += 1.0,
-            }
-        }
-        // Step::tiles / walk_tiles measure travelled distance, so a diagonal
-        // covers tiles/sqrt(2) on each axis.
-        if dx != 0.0 && dy != 0.0 {
-            dx *= std::f32::consts::FRAC_1_SQRT_2;
-            dy *= std::f32::consts::FRAC_1_SQRT_2;
-        }
-        (dx, dy)
-    }
-
-    fn free_space(position: f32, delta: f32, limit: f32) -> f32 {
-        if delta > 0.0 {
-            (limit - position) / delta
-        } else if delta < 0.0 {
-            position / -delta
-        } else {
-            f32::INFINITY
-        }
-    }
-
-    pub fn plan(&mut self, step: Step) -> PlannedStep {
-        if step.keys.is_empty() {
-            return PlannedStep {
-                keys: Vec::new(),
-                tiles: step.tiles,
-            };
-        }
-
-        let mut keys = step.keys.to_vec();
-        let mut delta = Self::delta(&keys);
-        let mut available = Self::free_space(self.x, delta.0, self.cols)
-            .min(Self::free_space(self.y, delta.1, self.rows));
-
-        // At the edge: turn the leg around rather than stepping outside.
-        if available < 0.05 {
-            for key in &mut keys {
-                *key = match key {
-                    MovementKey::W => MovementKey::S,
-                    MovementKey::S => MovementKey::W,
-                    MovementKey::A => MovementKey::D,
-                    MovementKey::D => MovementKey::A,
-                };
-            }
-            delta = Self::delta(&keys);
-            available = Self::free_space(self.x, delta.0, self.cols)
-                .min(Self::free_space(self.y, delta.1, self.rows));
-        }
-
-        let tiles = step.tiles.min(available.max(0.0));
-        self.x = (self.x + delta.0 * tiles).clamp(0.0, self.cols);
-        self.y = (self.y + delta.1 * tiles).clamp(0.0, self.rows);
-
-        PlannedStep { keys, tiles }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{PathRunner, PatternIter, PatternKind, SOUTH_EAST, Step};
+    use std::time::Duration;
+
+    use super::{
+        EAST, NORTH, NORTH_EAST, NORTH_WEST, PatternIter, PatternKind, PatternOptions, PatternSize,
+        SOUTH, SOUTH_EAST, SOUTH_WEST, WEST,
+    };
     use crate::core::navigate::MovementKey;
 
     #[test]
-    fn every_pattern_stays_inside_the_field() {
+    fn every_pattern_has_valid_steps() {
         for kind in PatternKind::ALL {
             let mut path = PatternIter::new(kind, 6);
-            let mut runner = PathRunner::new(6, 5);
             for _ in 0..5_000 {
-                let planned = runner.plan(path.next().unwrap());
-                assert!(planned.tiles >= 0.0 && planned.tiles.is_finite());
-                assert!((0.0..=runner.cols).contains(&runner.x));
-                assert!((0.0..=runner.rows).contains(&runner.y));
+                let step = path.next().unwrap();
+                assert!(step.tiles >= 0.0 && step.tiles.is_finite());
+                if kind == PatternKind::Stationary {
+                    assert!(step.wait.is_some());
+                } else {
+                    assert!(step.wait.is_none());
+                    assert!(!step.keys.is_empty());
+                }
             }
         }
     }
 
     #[test]
-    fn corner_x_snake_starts_from_bottom_left_and_has_24_legs() {
+    fn corner_x_snake_has_24_legs() {
         let mut path = PatternIter::new(PatternKind::CornerXSnake, 6);
         let legs: Vec<_> = (0..24).map(|_| path.next().unwrap()).collect();
         assert_eq!(legs[0].keys, &[MovementKey::A]);
@@ -476,53 +614,413 @@ mod tests {
         assert!((legs[5].tiles - 8.0 * std::f32::consts::SQRT_2).abs() < 1e-4);
         assert_eq!(legs[10].tiles, 12.0);
         assert_eq!(path.next().unwrap().keys, legs[0].keys);
-
-        let mut runner = PathRunner::at_bottom_left(6, 5);
-        assert_eq!((runner.x, runner.y), (0.0, 4.0));
-        for _ in 0..500 {
-            let planned = runner.plan(path.next().unwrap());
-            assert!((0.0..=runner.cols).contains(&runner.x));
-            assert!((0.0..=runner.rows).contains(&runner.y));
-            assert!(planned.tiles >= 0.0 && planned.tiles.is_finite());
-        }
     }
 
-    #[test]
-    fn diagonal_steps_move_equally_on_both_axes() {
-        let mut runner = PathRunner::new(100, 100);
-        let planned = runner.plan(Step {
-            keys: SOUTH_EAST,
-            tiles: 2.0,
-        });
-        assert_eq!(planned.tiles, 2.0);
-        let start = (49.5, 49.5);
-        assert!((runner.x - start.0 - std::f32::consts::SQRT_2).abs() < 1e-4);
-        assert!((runner.y - start.1 - std::f32::consts::SQRT_2).abs() < 1e-4);
-    }
-
-    #[test]
-    fn diamonds_use_two_keys_at_once() {
-        let mut path = PatternIter::new(PatternKind::Diamonds, 6);
-        for _ in 0..8 {
+    fn assert_legs(kind: PatternKind, reps: u32, expected: &[(&[MovementKey], f32)]) {
+        let mut path = PatternIter::new(kind, reps);
+        for (i, &(keys, tiles)) in expected.iter().enumerate() {
             let step = path.next().unwrap();
-            assert_eq!(step.keys.len(), 2);
+            assert_eq!(step.keys, keys, "{kind:?} leg {i}");
+            assert!(
+                (step.tiles - tiles).abs() < 1e-4,
+                "{kind:?} leg {i}: {} != {tiles}",
+                step.tiles
+            );
         }
+        let (keys, tiles) = expected[0];
+        let next = path.next().unwrap();
+        assert_eq!(next.keys, keys, "{kind:?} should wrap");
+        assert!((next.tiles - tiles).abs() < 1e-4, "{kind:?} should wrap");
     }
 
     #[test]
-    fn stationary_never_moves() {
+    fn snake_and_lines_match_natro_source_legs() {
+        let mut expected = Vec::new();
+        for pass in 0..2 {
+            let inward = if pass == 0 { NORTH } else { SOUTH };
+            for _ in 0..2 {
+                expected.extend([(WEST, 11.0), (inward, 1.0), (EAST, 11.0), (inward, 1.0)]);
+            }
+        }
+        assert_legs(PatternKind::Snake, 2, &expected);
+
+        let mut expected = Vec::new();
+        for pass in 0..2 {
+            let sideways = if pass == 0 { WEST } else { EAST };
+            for _ in 0..2 {
+                expected.extend([
+                    (NORTH, 11.0),
+                    (sideways, 1.0),
+                    (SOUTH, 11.0),
+                    (sideways, 1.0),
+                ]);
+            }
+        }
+        assert_legs(PatternKind::Lines, 2, &expected);
+    }
+
+    #[test]
+    fn squares_diamonds_and_fork_match_natro_source_legs() {
+        for kind in [PatternKind::Squares, PatternKind::Diamonds] {
+            let directions: Vec<_> = if kind == PatternKind::Squares {
+                vec![NORTH, WEST, SOUTH, EAST]
+            } else {
+                vec![NORTH_WEST, NORTH_EAST, SOUTH_EAST, SOUTH_WEST]
+            };
+            let mut expected = Vec::new();
+            for grow in [6.0, 7.0] {
+                for &keys in &directions {
+                    expected.push((keys, grow));
+                }
+            }
+            assert_legs(kind, 2, &expected);
+        }
+
+        let diag = 0.75 * std::f32::consts::SQRT_2 * 2.0;
+        let length = (40.0 - 0.75 * 16.0 - 0.75 * std::f32::consts::SQRT_2 * 4.0) / 6.0;
+        let expected = [
+            (SOUTH_WEST, diag),
+            (WEST, 4.5),
+            (NORTH_WEST, diag),
+            (NORTH, length),
+            (EAST, 1.5),
+            (SOUTH, length),
+            (EAST, 1.5),
+            (NORTH, length),
+            (EAST, 1.5),
+            (SOUTH, length),
+            (EAST, 1.5),
+            (NORTH, length),
+            (EAST, 1.5),
+            (SOUTH, length),
+        ];
+        assert_legs(PatternKind::Fork, 2, &expected);
+    }
+
+    #[test]
+    fn corner_slimline_and_x_snake_match_natro_source_legs() {
+        let diagonal = 8.0 * std::f32::consts::SQRT_2;
+        let short_diagonal = 4.0 * std::f32::consts::SQRT_2;
+        assert_legs(
+            PatternKind::CornerXSnake,
+            6,
+            &[
+                (WEST, 4.0),
+                (NORTH, 2.0),
+                (EAST, 8.0),
+                (NORTH, 2.0),
+                (WEST, 8.0),
+                (SOUTH_EAST, diagonal),
+                (WEST, 8.0),
+                (NORTH, 2.0),
+                (EAST, 8.0),
+                (NORTH, 16.7),
+                (EAST, 12.0),
+                (NORTH_EAST, 3.0),
+                (WEST, 8.0),
+                (SOUTH, 5.0),
+                (WEST, 8.0),
+                (SOUTH, 2.0),
+                (EAST, 8.0),
+                (SOUTH, 2.0),
+                (WEST, 8.0),
+                (SOUTH, 2.0),
+                (EAST, 8.0),
+                (SOUTH, 3.0),
+                (WEST, 8.0),
+                (NORTH_EAST, short_diagonal),
+            ],
+        );
+        assert_legs(
+            PatternKind::Slimline,
+            2,
+            &[(WEST, 4.1), (EAST, 8.0), (WEST, 4.0)],
+        );
+
+        let xsnake = [
+            (WEST, 4.0),
+            (NORTH, 2.0),
+            (EAST, 8.0),
+            (NORTH, 2.0),
+            (WEST, 8.0),
+            (SOUTH_EAST, diagonal),
+            (WEST, 8.0),
+            (NORTH, 2.0),
+            (EAST, 8.0),
+            (NORTH, 6.7),
+            (WEST, 8.0),
+            (SOUTH, 2.0),
+            (EAST, 8.0),
+            (SOUTH, 2.0),
+            (WEST, 8.0),
+            (SOUTH, 2.0),
+            (EAST, 8.0),
+            (SOUTH, 3.0),
+            (WEST, 8.0),
+            (NORTH_EAST, short_diagonal),
+        ];
+        let expected: Vec<_> = xsnake.into_iter().cycle().take(40).collect();
+        assert_legs(PatternKind::XSnake, 2, &expected);
+    }
+
+    #[test]
+    fn auryn_and_supercat_match_natro_source_legs() {
+        let base = 175.0 * 9.0 / 2000.0 * 1.1;
+        let multipliers = [
+            (NORTH, 1.0),
+            (NORTH_WEST, 1.4),
+            (WEST, 1.0),
+            (SOUTH_WEST, 4.2),
+            (WEST, 1.0),
+            (NORTH_WEST, 1.4),
+            (NORTH, 1.0),
+            (NORTH_EAST, 1.4),
+            (EAST, 1.0),
+            (SOUTH_EAST, 4.2),
+            (EAST, 1.0),
+            (NORTH_EAST, 1.4),
+            (NORTH, 2.0),
+            (NORTH_WEST, 2.8),
+            (WEST, 2.0),
+            (SOUTH_WEST, 2.8),
+            (SOUTH, 2.0),
+            (SOUTH_EAST, 2.8),
+            (EAST, 2.0),
+            (NORTH_EAST, 2.8),
+            (NORTH, 2.0),
+            (NORTH_WEST, 2.8),
+            (WEST, 2.0),
+            (SOUTH_WEST, 2.8),
+            (SOUTH, 1.0),
+            (SOUTH_EAST, 1.4),
+            (EAST, 1.0),
+            (NORTH_EAST, 4.2),
+            (EAST, 1.0),
+            (SOUTH_EAST, 1.4),
+            (SOUTH, 1.0),
+            (SOUTH_WEST, 1.4),
+            (WEST, 1.0),
+            (NORTH_WEST, 1.4),
+            (WEST, 1.0),
+            (SOUTH_WEST, 1.4),
+            (SOUTH, 2.0),
+            (SOUTH_EAST, 2.8),
+            (EAST, 2.0),
+            (NORTH_EAST, 2.8),
+            (NORTH, 2.0),
+            (NORTH_WEST, 2.8),
+            (WEST, 2.0),
+            (SOUTH_WEST, 2.8),
+            (SOUTH, 2.0),
+            (SOUTH_EAST, 2.8),
+            (EAST, 2.0),
+            (NORTH_EAST, 2.8),
+        ];
+        let mut expected = Vec::new();
+        for a_index in [1.0, 2.0] {
+            for (keys, multiplier) in multipliers {
+                expected.push((keys, base * a_index * multiplier));
+            }
+        }
+        assert_legs(PatternKind::Auryn, 2, &expected);
+
+        let mut expected = Vec::new();
+        for west in [true, false] {
+            let side = if west { WEST } else { EAST };
+            for _ in 0..2 {
+                expected.extend([
+                    (side, 1.25),
+                    (NORTH, 7.0),
+                    (side, if west { 1.25 } else { 1.0 }),
+                    (SOUTH, 6.66),
+                    (side, 1.25),
+                    (NORTH, 7.0),
+                    (side, if west { 2.0 } else { 1.25 }),
+                    (SOUTH, 6.5),
+                ]);
+            }
+        }
+        assert_legs(PatternKind::SuperCat, 2, &expected);
+    }
+
+    #[test]
+    fn e_lol_matches_natro_source_legs() {
+        let spacing = 274.0 * 9.0 / 2000.0;
+        let diagonal = 1094.0 * 9.0 / 2000.0;
+        let mut expected = vec![(WEST, spacing * 5.0), (SOUTH, 5.0)];
+        for _ in 0..2 {
+            expected.extend([
+                (EAST, spacing),
+                (NORTH, 5.0),
+                (EAST, spacing),
+                (SOUTH, diagonal),
+            ]);
+        }
+        expected.extend([(WEST, spacing * 4.5), (NORTH, 5.0)]);
+        for _ in 0..2 {
+            expected.extend([
+                (EAST, spacing),
+                (SOUTH, diagonal),
+                (EAST, spacing * 1.5),
+                (NORTH, 5.0),
+            ]);
+        }
+        assert_legs(PatternKind::ELol, 2, &expected);
+    }
+
+    #[test]
+    fn stationary_sleeps_ten_seconds() {
         let mut path = PatternIter::new(PatternKind::Stationary, 6);
-        let mut runner = PathRunner::new(4, 3);
-        for _ in 0..100 {
-            let planned = runner.plan(path.next().unwrap());
-            assert!(planned.keys.is_empty());
-            assert_eq!(runner.x, runner.cols / 2.0);
-            assert_eq!(runner.y, runner.rows / 2.0);
+        for _ in 0..10 {
+            let step = path.next().unwrap();
+            assert!(step.keys.is_empty());
+            assert_eq!(step.tiles, 0.0);
+            assert_eq!(step.wait, Some(Duration::from_secs(10)));
         }
     }
 
     #[test]
-    fn path_repeats_and_names_round_trip() {
+    fn pattern_size_reps_and_facing_corner_match_natro_formulas() {
+        let mut snake = PatternIter::with_options(
+            PatternKind::Snake,
+            PatternOptions {
+                size: PatternSize::XS,
+                reps: 3,
+                ..PatternOptions::default()
+            },
+        );
+        assert_eq!(snake.next().unwrap().tiles, 11.0 * 0.25);
+
+        let mut corner = PatternIter::with_options(
+            PatternKind::CornerXSnake,
+            PatternOptions {
+                size: PatternSize::S,
+                reps: 4,
+                ..PatternOptions::default()
+            },
+        );
+        let legs: Vec<_> = (0..24).map(|_| corner.next().unwrap()).collect();
+        assert!((legs[9].tiles - (6.7 * 0.5 + 10.0)).abs() < 1e-4);
+        assert_eq!(legs[10].tiles, 10.0);
+        assert!((legs[23].tiles - 4.0 * 0.5 * std::f32::consts::SQRT_2).abs() < 1e-4);
+
+        let mut squares = PatternIter::with_options(
+            PatternKind::Squares,
+            PatternOptions {
+                size: PatternSize::L,
+                reps: 3,
+                ..PatternOptions::default()
+            },
+        );
+        for grow in [8.5, 9.5, 10.5] {
+            for _ in 0..4 {
+                assert_eq!(squares.next().unwrap().tiles, grow);
+            }
+        }
+
+        let mut fork = PatternIter::with_options(
+            PatternKind::Fork,
+            PatternOptions {
+                facing_corner: true,
+                ..PatternOptions::default()
+            },
+        );
+        let first = fork.next().unwrap();
+        assert_eq!(first.keys, NORTH);
+        assert_eq!(first.tiles, 1.5);
+        assert_eq!(first.haste_cap, 10);
+        assert_eq!(fork.next().unwrap().keys, SOUTH_WEST);
+
+        let mut elol = PatternIter::with_options(
+            PatternKind::ELol,
+            PatternOptions {
+                facing_corner: true,
+                ..PatternOptions::default()
+            },
+        );
+        let legs: Vec<_> = (0..4 + 8 * 6).map(|_| elol.next().unwrap()).collect();
+        let expected = (1094.0 + 25.0) * 9.0 / 2000.0;
+        assert!((legs[5].tiles - expected).abs() < 1e-4);
+    }
+
+    #[test]
+    fn invert_options_flip_natro_direction_keys() {
+        let options = PatternOptions {
+            invert_fb: true,
+            invert_lr: true,
+            ..PatternOptions::default()
+        };
+        let mut snake = PatternIter::with_options(PatternKind::Snake, options);
+        assert_eq!(snake.next().unwrap().keys, EAST);
+        assert_eq!(snake.next().unwrap().keys, SOUTH);
+
+        let mut fork = PatternIter::with_options(
+            PatternKind::Fork,
+            PatternOptions {
+                facing_corner: true,
+                ..options
+            },
+        );
+        assert_eq!(fork.next().unwrap().keys, NORTH);
+        assert_eq!(fork.next().unwrap().keys, NORTH_EAST);
+    }
+
+    #[test]
+    fn fork_and_supercat_use_natro_haste_caps() {
+        let mut fork = PatternIter::new(PatternKind::Fork, 2);
+        let steps: Vec<_> = (0..6 + 4 * 2).map(|_| fork.next().unwrap()).collect();
+        for (index, step) in steps.iter().enumerate() {
+            let expected = match index {
+                3 | 5 | 7 | 9 | 11 | 13 => 99,
+                4 | 6 | 8 | 10 | 12 => 0,
+                0..=2 => 0,
+                _ => unreachable!(),
+            };
+            assert_eq!(step.haste_cap, expected, "Fork leg {index}");
+        }
+
+        let mut supercat = PatternIter::new(PatternKind::SuperCat, 2);
+        for index in 0..32 {
+            let step = supercat.next().unwrap();
+            let expected = if index % 2 == 0 { 0 } else { 10 };
+            assert_eq!(step.haste_cap, expected, "SuperCat leg {index}");
+        }
+    }
+
+    #[test]
+    fn pattern_cycle_boundaries_match_natro_scripts() {
+        let reps = 3;
+        for kind in PatternKind::ALL {
+            let cycle_legs = match kind {
+                PatternKind::Snake | PatternKind::Lines => 8 * reps,
+                PatternKind::CornerXSnake => 24,
+                PatternKind::Squares | PatternKind::Diamonds => 4 * reps,
+                PatternKind::Fork => 6 + 4 * reps,
+                PatternKind::Auryn => 48 * reps,
+                PatternKind::Slimline => 3,
+                PatternKind::SuperCat => 16 * reps,
+                PatternKind::XSnake => 20 * reps,
+                PatternKind::ELol => 4 + 8 * reps,
+                PatternKind::Stationary => 1,
+            };
+            let mut path = PatternIter::new(kind, reps);
+            for leg in 0..cycle_legs {
+                path.next().unwrap();
+                assert_eq!(
+                    path.take_cycle_finished(),
+                    leg == cycle_legs - 1,
+                    "{kind:?} leg {leg}"
+                );
+            }
+            if cycle_legs > 1 {
+                path.next().unwrap();
+                assert!(!path.take_cycle_finished(), "{kind:?} started a new cycle");
+            }
+        }
+    }
+
+    #[test]
+    fn names_and_sizes_round_trip() {
         for kind in PatternKind::ALL {
             assert_eq!(PatternKind::parse(kind.as_str()), Some(kind));
             let mut path = PatternIter::new(kind, 2);
@@ -531,5 +1029,9 @@ mod tests {
             }
         }
         assert_eq!(PatternKind::parse("unknown"), None);
+        for size in PatternSize::ALL {
+            assert_eq!(PatternSize::parse(size.as_str()), Some(size));
+        }
+        assert_eq!(PatternSize::parse("XXL"), None);
     }
 }

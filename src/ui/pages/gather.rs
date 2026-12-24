@@ -1,8 +1,9 @@
 use crate::core::config::GatherConfig;
 use crate::core::ipc::focus_game;
 use crate::core::launch::{run_box, saved_display, saved_socket};
-use crate::core::patterns::PatternKind;
-use crate::core::route::{FieldKind, SprinklerKind};
+use crate::core::patterns::{PatternKind, PatternOptions, PatternSize};
+use crate::core::route::{FieldKind, MoveMethod, SprinklerKind};
+use crate::log_error;
 use gtk::{
     Adjustment,
     Align::{End, Start},
@@ -77,10 +78,9 @@ pub fn build_page(
     controls.append(&stop_btn);
     controls.append(&connect_btn);
 
-    let (columns_label, columns) = number_field("Columns", 6.0, 200.0, 1.0);
-    let (rows_label, rows) = number_field("Rows", 5.0, 200.0, 1.0);
     let (hive_label, hive_slot) = number_field_step("Hive slot", 6.0, 1.0, 6.0, 1.0);
-    let (full_label, full_percent) = number_field_step("Full at (%)", 100.0, 1.0, 100.0, 1.0);
+    let (bees_label, hive_bees) = number_field_step("Hive bees", 50.0, 0.0, 50.0, 1.0);
+    let (full_label, full_percent) = number_field_step("Full at (%)", 95.0, 1.0, 100.0, 1.0);
     let (ocr_interval_label, ocr_interval) =
         number_field_step("OCR every (ms)", 5_000.0, 500.0, 300_000.0, 500.0);
     let ocr_enabled = CheckButton::with_label("Detect full backpack (OCR)");
@@ -100,6 +100,26 @@ pub fn build_page(
     pattern_row.append(&pattern_label);
     pattern_row.append(&pattern);
 
+    let pattern_size_label = Label::new(Some("Pattern size"));
+    pattern_size_label.set_halign(Start);
+    let pattern_size = ComboBoxText::new();
+    for size in PatternSize::ALL {
+        pattern_size.append(Some(size.as_str()), size.label());
+    }
+    pattern_size.set_active_id(Some(PatternSize::default().as_str()));
+    pattern_size.set_halign(End);
+    let pattern_size_row = GtkBox::new(Horizontal, 12);
+    pattern_size_row.append(&pattern_size_label);
+    pattern_size_row.append(&pattern_size);
+
+    let (pattern_reps_label, pattern_reps) = number_field_step("Pattern reps", 3.0, 1.0, 9.0, 1.0);
+    let facing_corner = CheckButton::with_label("Facing corner");
+    facing_corner.set_halign(Start);
+    let invert_fb = CheckButton::with_label("Invert F/B");
+    invert_fb.set_halign(Start);
+    let invert_lr = CheckButton::with_label("Invert L/R");
+    invert_lr.set_halign(Start);
+
     let field_label = Label::new(Some("Field"));
     field_label.set_halign(Start);
     let field = ComboBoxText::new();
@@ -109,9 +129,26 @@ pub fn build_page(
     field.set_active_id(Some(FieldKind::default().as_str()));
     field.set_halign(End);
 
+    let reset_field_btn = Button::with_label("Reset field defaults");
+    reset_field_btn.set_tooltip_text(Some("Restore the selected field's Natro defaults"));
+
     let field_row = GtkBox::new(Horizontal, 12);
     field_row.append(&field_label);
     field_row.append(&field);
+    field_row.append(&reset_field_btn);
+
+    let move_method_label = Label::new(Some("Move method"));
+    move_method_label.set_halign(Start);
+    let move_method = ComboBoxText::new();
+    for method in MoveMethod::ALL {
+        move_method.append(Some(method.as_str()), method.label());
+    }
+    move_method.set_active_id(Some(MoveMethod::default().as_str()));
+    move_method.set_halign(End);
+
+    let move_method_row = GtkBox::new(Horizontal, 12);
+    move_method_row.append(&move_method_label);
+    move_method_row.append(&move_method);
 
     let sprinkler_label = Label::new(Some("Sprinkler"));
     sprinkler_label.set_halign(Start);
@@ -127,20 +164,24 @@ pub fn build_page(
     sprinkler_row.append(&sprinkler);
 
     let options = GtkBox::new(Vertical, 6);
-    for (label, spin) in [(&columns_label, &columns), (&rows_label, &rows)] {
-        let row = GtkBox::new(Horizontal, 12);
-        label.set_halign(Start);
-        spin.set_halign(End);
-        row.append(label);
-        row.append(spin);
-        options.append(&row);
-    }
     options.append(&field_row);
+    options.append(&move_method_row);
     options.append(&sprinkler_row);
     options.append(&pattern_row);
+    options.append(&pattern_size_row);
+    let pattern_reps_row = GtkBox::new(Horizontal, 12);
+    pattern_reps_label.set_halign(Start);
+    pattern_reps.set_halign(End);
+    pattern_reps_row.append(&pattern_reps_label);
+    pattern_reps_row.append(&pattern_reps);
+    options.append(&pattern_reps_row);
+    options.append(&facing_corner);
+    options.append(&invert_fb);
+    options.append(&invert_lr);
     options.append(&ocr_enabled);
     for (label, spin) in [
         (&hive_label, &hive_slot),
+        (&bees_label, &hive_bees),
         (&full_label, &full_percent),
         (&ocr_interval_label, &ocr_interval),
     ] {
@@ -153,46 +194,72 @@ pub fn build_page(
     }
 
     let initial = config.borrow().clone();
-    columns.set_value(initial.cols as f64);
-    rows.set_value(initial.rows as f64);
     hive_slot.set_value(initial.hive_slot as f64);
+    hive_bees.set_value(initial.hive_bees as f64);
     full_percent.set_value(initial.full_percent as f64);
     ocr_interval.set_value(initial.ocr_interval_ms as f64);
     ocr_enabled.set_active(initial.ocr_enabled);
     pattern.set_active_id(Some(initial.pattern.as_str()));
+    pattern_size.set_active_id(Some(initial.pattern_options.size.as_str()));
+    pattern_reps.set_value(initial.pattern_options.reps as f64);
+    facing_corner.set_active(initial.pattern_options.facing_corner);
+    invert_fb.set_active(initial.pattern_options.invert_fb);
+    invert_lr.set_active(initial.pattern_options.invert_lr);
     field.set_active_id(Some(initial.field.as_str()));
+    move_method.set_active_id(Some(initial.move_method.as_str()));
     sprinkler.set_active_id(Some(initial.sprinkler.as_str()));
 
     let persist: Rc<dyn Fn()> = {
         let config = Rc::clone(&config);
         let base_speed = Rc::clone(&base_speed);
         let sensitivity = Rc::clone(&sensitivity);
-        let columns = columns.clone();
-        let rows = rows.clone();
         let hive_slot = hive_slot.clone();
+        let hive_bees = hive_bees.clone();
         let full_percent = full_percent.clone();
         let ocr_interval = ocr_interval.clone();
         let ocr_enabled = ocr_enabled.clone();
         let pattern = pattern.clone();
+        let pattern_size = pattern_size.clone();
+        let pattern_reps = pattern_reps.clone();
+        let facing_corner = facing_corner.clone();
+        let invert_fb = invert_fb.clone();
+        let invert_lr = invert_lr.clone();
         let field = field.clone();
+        let move_method = move_method.clone();
         let sprinkler = sprinkler.clone();
         Rc::new(move || {
             let settings = GatherConfig::new(
+                account,
                 String::new(),
-                columns.value() as u32,
-                rows.value() as u32,
                 base_speed.get(),
                 pattern
                     .active_id()
                     .and_then(|id| PatternKind::parse(&id))
                     .unwrap_or_default(),
             )
+            .with_pattern_options(PatternOptions {
+                size: pattern_size
+                    .active_id()
+                    .and_then(|id| PatternSize::parse(&id))
+                    .unwrap_or_default(),
+                reps: pattern_reps.value() as u32,
+                facing_corner: facing_corner.is_active(),
+                invert_fb: invert_fb.is_active(),
+                invert_lr: invert_lr.is_active(),
+            })
             .with_field(
                 field
                     .active_id()
                     .and_then(|id| FieldKind::parse(&id))
                     .unwrap_or_default(),
             )
+            .with_move_method(
+                move_method
+                    .active_id()
+                    .and_then(|id| MoveMethod::parse(&id))
+                    .unwrap_or_default(),
+            )
+            .with_hive_bees(hive_bees.value() as u32)
             .with_sprinkler(
                 sprinkler
                     .active_id()
@@ -208,22 +275,68 @@ pub fn build_page(
             );
             *config.borrow_mut() = settings.clone();
             if let Err(error) = settings.save_settings(account) {
-                eprintln!("failed to save settings for account {account}: {error:#}");
+                log_error!(account, "failed to save settings: {error:#}");
             }
         })
     };
-    for spin in [&columns, &rows, &hive_slot, &full_percent, &ocr_interval] {
+    for spin in [
+        &hive_slot,
+        &hive_bees,
+        &full_percent,
+        &ocr_interval,
+        &pattern_reps,
+    ] {
         let persist = Rc::clone(&persist);
         spin.connect_value_changed(move |_| persist());
     }
-    for combo in [&pattern, &field, &sprinkler] {
+    for combo in [&pattern, &pattern_size, &move_method, &sprinkler] {
         let persist = Rc::clone(&persist);
         combo.connect_changed(move |_| persist());
     }
-    {
+    for check in [&ocr_enabled, &facing_corner, &invert_fb, &invert_lr] {
         let persist = Rc::clone(&persist);
-        ocr_enabled.connect_toggled(move |_| persist());
+        check.connect_toggled(move |_| persist());
     }
+    let apply_field_defaults: Rc<dyn Fn(FieldKind)> = {
+        let pattern = pattern.clone();
+        let pattern_size = pattern_size.clone();
+        let pattern_reps = pattern_reps.clone();
+        let facing_corner = facing_corner.clone();
+        let invert_fb = invert_fb.clone();
+        let invert_lr = invert_lr.clone();
+        let full_percent = full_percent.clone();
+        Rc::new(move |field| {
+            let defaults = field.defaults();
+            pattern.set_active_id(Some(defaults.pattern.as_str()));
+            pattern_size.set_active_id(Some(defaults.pattern_options.size.as_str()));
+            pattern_reps.set_value(defaults.pattern_options.reps as f64);
+            facing_corner.set_active(defaults.pattern_options.facing_corner);
+            invert_fb.set_active(defaults.pattern_options.invert_fb);
+            invert_lr.set_active(defaults.pattern_options.invert_lr);
+            full_percent.set_value(defaults.full_percent as f64);
+        })
+    };
+    let apply_for_change = Rc::clone(&apply_field_defaults);
+    let persist_for_field = Rc::clone(&persist);
+    field.connect_changed(move |combo| {
+        let kind = combo
+            .active_id()
+            .and_then(|id| FieldKind::parse(&id))
+            .unwrap_or_default();
+        apply_for_change(kind);
+        persist_for_field();
+    });
+    let field_for_reset = field.clone();
+    let apply_for_reset = Rc::clone(&apply_field_defaults);
+    let persist_for_reset = Rc::clone(&persist);
+    reset_field_btn.connect_clicked(move |_| {
+        let kind = field_for_reset
+            .active_id()
+            .and_then(|id| FieldKind::parse(&id))
+            .unwrap_or_default();
+        apply_for_reset(kind);
+        persist_for_reset();
+    });
 
     // Connect launches the nested compositor and the game inside it.
     let connect_status = status.clone();
@@ -247,7 +360,7 @@ pub fn build_page(
             match result {
                 Ok(()) => status.set_text("Connected"),
                 Err(error) => {
-                    eprintln!("failed to launch the nested compositor: {error:#}");
+                    log_error!(account, "failed to launch the nested compositor: {error:#}");
                     status.set_text("Connect failed");
                 }
             }
@@ -270,26 +383,36 @@ pub fn build_page(
             .active_id()
             .and_then(|id| FieldKind::parse(&id))
             .unwrap_or_default();
+        let move_method_kind = move_method
+            .active_id()
+            .and_then(|id| MoveMethod::parse(&id))
+            .unwrap_or_default();
         let sprinkler_kind = sprinkler
             .active_id()
             .and_then(|id| SprinklerKind::parse(&id))
             .unwrap_or_default();
-        let settings = GatherConfig::new(
-            String::new(),
-            columns.value() as u32,
-            rows.value() as u32,
-            base_speed_for_start.get(),
-            kind,
-        )
-        .with_field(field_kind)
-        .with_sprinkler(sprinkler_kind)
-        .with_sensitivity(sensitivity_for_start.get())
-        .with_hive_slot(hive_slot.value() as u32)
-        .with_ocr(
-            ocr_enabled.is_active(),
-            ocr_interval.value() as u64,
-            full_percent.value() as u32,
-        );
+        let settings = GatherConfig::new(account, String::new(), base_speed_for_start.get(), kind)
+            .with_pattern_options(PatternOptions {
+                size: pattern_size
+                    .active_id()
+                    .and_then(|id| PatternSize::parse(&id))
+                    .unwrap_or_default(),
+                reps: pattern_reps.value() as u32,
+                facing_corner: facing_corner.is_active(),
+                invert_fb: invert_fb.is_active(),
+                invert_lr: invert_lr.is_active(),
+            })
+            .with_field(field_kind)
+            .with_move_method(move_method_kind)
+            .with_hive_bees(hive_bees.value() as u32)
+            .with_sprinkler(sprinkler_kind)
+            .with_sensitivity(sensitivity_for_start.get())
+            .with_hive_slot(hive_slot.value() as u32)
+            .with_ocr(
+                ocr_enabled.is_active(),
+                ocr_interval.value() as u64,
+                full_percent.value() as u32,
+            );
         let mut slot = start_child.lock().expect("gather child mutex");
 
         if let Some(child) = slot.as_mut() {
@@ -316,7 +439,7 @@ pub fn build_page(
         };
         // Make sure the injected events land on the game, not on another
         // window of the nested session.
-        focus_game(&socket);
+        focus_game(&socket, account);
 
         let config = settings.with_display(display);
         let executable = match std::env::current_exe() {
@@ -390,10 +513,6 @@ pub fn build_page(
     page.append(&controls);
     page.append(&options);
     (page, GatherSession { child })
-}
-
-fn number_field(label: &str, value: f64, max: f64, min: f64) -> (Label, SpinButton) {
-    number_field_step(label, value, min, max, 1.0)
 }
 
 fn number_field_step(

@@ -4,6 +4,7 @@ pub mod env;
 pub mod gather;
 pub mod ipc;
 pub mod launch;
+pub mod logging;
 pub mod navigate;
 pub mod ocr;
 pub mod patterns;

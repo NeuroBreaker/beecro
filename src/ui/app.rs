@@ -46,9 +46,8 @@ fn build_ui(app: &Application) {
         let config = Rc::new(RefCell::new(
             GatherConfig::load_settings(id).unwrap_or_else(|| {
                 GatherConfig::new(
+                    id,
                     String::new(),
-                    6,
-                    5,
                     DEFAULT_BASE_SPEED,
                     PatternKind::default(),
                 )

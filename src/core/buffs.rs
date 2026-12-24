@@ -256,6 +256,12 @@ pub struct SpeedBuffs {
 /// Natro Macro movement-speed formula, using the BSS base speed entered in
 /// Settings plus the currently active speed buffs.
 pub fn effective_speed(base_speed: f64, buffs: &SpeedBuffs) -> f64 {
+    effective_speed_with_cap(base_speed, buffs, 0)
+}
+
+/// Same formula with Natro's `Walk(n, hasteCap)` limit: only Haste stacks
+/// above `haste_cap` multiply speed.
+pub fn effective_speed_with_cap(base_speed: f64, buffs: &SpeedBuffs, haste_cap: u32) -> f64 {
     let milli = base_speed * 1000.0;
     let both = (milli % 1265.0).abs() < 0.001
         || (((base_speed + 0.005) * 1000.0).round() % 1265.0).abs() < 0.5;
@@ -281,7 +287,7 @@ pub fn effective_speed(base_speed: f64, buffs: &SpeedBuffs) -> f64 {
     if gifted_hasty {
         speed *= 1.15;
     }
-    speed *= 1.0 + buffs.haste as f64 * 0.1;
+    speed *= 1.0 + buffs.haste.saturating_sub(haste_cap) as f64 * 0.1;
     if buffs.haste_plus {
         speed *= 2.0;
     }
@@ -512,10 +518,31 @@ pub fn detect(display: &str) -> Result<SpeedBuffs> {
     Ok(detect_in_ppm(&ppm))
 }
 
+fn pack_buffs(buffs: &SpeedBuffs) -> u64 {
+    u64::from(buffs.haste)
+        | u64::from(buffs.coconut_haste) << 8
+        | u64::from(buffs.haste_plus) << 9
+        | u64::from(buffs.oil) << 10
+        | u64::from(buffs.smoothie) << 11
+        | u64::from(buffs.bear) << 12
+}
+
+fn unpack_buffs(bits: u64) -> SpeedBuffs {
+    SpeedBuffs {
+        haste: (bits & 0xff) as u32,
+        coconut_haste: bits & 1 << 8 != 0,
+        haste_plus: bits & 1 << 9 != 0,
+        oil: bits & 1 << 10 != 0,
+        smoothie: bits & 1 << 11 != 0,
+        bear: bits & 1 << 12 != 0,
+    }
+}
+
 /// Background speed sampler shared by all movement legs.
 pub struct SpeedMonitor {
     base_milli: Arc<AtomicU64>,
     effective_milli: Arc<AtomicU64>,
+    buffs_bits: Arc<AtomicU64>,
     active: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
 }
@@ -524,10 +551,12 @@ impl SpeedMonitor {
     pub fn spawn(display: String, base_speed: f64) -> Self {
         let base_milli = Arc::new(AtomicU64::new((base_speed * 1000.0).round() as u64));
         let effective_milli = Arc::new(AtomicU64::new((base_speed * 1000.0).round() as u64));
+        let buffs_bits = Arc::new(AtomicU64::new(0));
         let active = Arc::new(AtomicBool::new(true));
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_base = Arc::clone(&base_milli);
         let worker_effective = Arc::clone(&effective_milli);
+        let worker_buffs = Arc::clone(&buffs_bits);
         let worker_active = Arc::clone(&active);
         let worker_cancel = Arc::clone(&cancel);
 
@@ -540,6 +569,7 @@ impl SpeedMonitor {
                 if let Ok(buffs) = detect(&display) {
                     let base = worker_base.load(Ordering::Relaxed) as f64 / 1000.0;
                     let effective = effective_speed(base, &buffs);
+                    worker_buffs.store(pack_buffs(&buffs), Ordering::Relaxed);
                     worker_effective.store((effective * 1000.0).round() as u64, Ordering::Relaxed);
                 }
                 thread::sleep(BUFF_POLL_INTERVAL);
@@ -549,6 +579,7 @@ impl SpeedMonitor {
         Self {
             base_milli,
             effective_milli,
+            buffs_bits,
             active,
             cancel,
         }
@@ -569,6 +600,15 @@ impl SpeedMonitor {
     pub fn speed(&self) -> f64 {
         self.effective_milli.load(Ordering::Relaxed) as f64 / 1000.0
     }
+
+    pub fn speed_with_cap(&self, haste_cap: u32) -> f64 {
+        if haste_cap == 0 {
+            return self.speed();
+        }
+        let base = self.base_milli.load(Ordering::Relaxed) as f64 / 1000.0;
+        let buffs = unpack_buffs(self.buffs_bits.load(Ordering::Relaxed));
+        effective_speed_with_cap(base, &buffs, haste_cap)
+    }
 }
 
 impl Drop for SpeedMonitor {
@@ -579,7 +619,10 @@ impl Drop for SpeedMonitor {
 
 #[cfg(test)]
 mod tests {
-    use super::{DIGIT_COLOR, DIGIT_TEMPLATES, SpeedBuffs, detect_in_ppm, effective_speed, ocr};
+    use super::{
+        DIGIT_COLOR, DIGIT_TEMPLATES, SpeedBuffs, detect_in_ppm, effective_speed,
+        effective_speed_with_cap, ocr,
+    };
 
     fn assert_close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-4, "{actual} != {expected}");
@@ -609,6 +652,21 @@ mod tests {
         // (28 + 10 + 4) * 1.1 (hasty guard? 42 has no guard) wait base 42 is raw.
         let expected = (28.0 + 10.0 + 4.0) * (1.0 + 1.0) * 2.0 * 1.2 * 1.25;
         assert_close(effective_speed(28.0, &everything), expected);
+    }
+
+    #[test]
+    fn haste_cap_only_multiplies_stacks_above_the_cap() {
+        let haste = SpeedBuffs {
+            haste: 10,
+            ..SpeedBuffs::default()
+        };
+        assert_close(effective_speed_with_cap(28.0, &haste, 10), 28.0);
+        assert_close(effective_speed_with_cap(28.0, &haste, 99), 28.0);
+        assert_close(effective_speed_with_cap(28.0, &haste, 9), 28.0 * 1.1);
+        assert_close(
+            effective_speed_with_cap(28.0, &haste, 0),
+            effective_speed(28.0, &haste),
+        );
     }
 
     #[test]

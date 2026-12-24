@@ -6,6 +6,8 @@ use std::{
 };
 use tokio::time::Duration;
 
+use crate::log_warn;
+
 /// Send a raw i3/Sway IPC command and read the reply.
 pub fn sway_cmd(stream: &mut UnixStream, command: &str) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
@@ -31,13 +33,13 @@ pub fn connect_ipc(socket: &str) -> Result<UnixStream> {
 
 /// Focus the game window inside the nested compositor so virtual input lands
 /// on it instead of on another window of the nested session.
-pub fn focus_game(socket: &str) {
+pub fn focus_game(socket: &str, account: u32) {
     let status = Command::new("swaymsg")
         .args(["-s", socket, r#"[app_id="mocktail"]"#, "focus"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
     if let Err(error) = status {
-        eprintln!("could not focus the game window: {error}");
+        log_warn!(account, "could not focus the game window: {error}");
     }
 }

@@ -1,5 +1,5 @@
-use std::{env, fs, os::unix::fs::MetadataExt};
 use anyhow::{Result, anyhow};
+use std::{env, fs, os::unix::fs::MetadataExt};
 
 pub fn runtime_dir() -> Result<String> {
     if let Ok(val) = env::var("XDG_RUNTIME_DIR") {

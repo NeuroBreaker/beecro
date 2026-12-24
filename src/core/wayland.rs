@@ -87,6 +87,9 @@ pub enum TapKey {
     Comma,
     Period,
     O,
+    // shortcut: only the Pine Tree walk-back route sends Shift; remove the allow when wf runs.
+    #[allow(dead_code)]
+    LShift,
 }
 
 /// XKB keycodes looked up from a standard US layout. The virtual keyboard
@@ -107,6 +110,7 @@ struct Keycodes {
     comma: u32,
     period: u32,
     o: u32,
+    lshift: u32,
 }
 
 fn standard_keymap() -> Result<(String, Keycodes)> {
@@ -136,8 +140,9 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         xkb::Keysym::comma,
         xkb::Keysym::period,
         xkb::Keysym::from_char('o'),
+        xkb::Keysym::Shift_L,
     ];
-    let mut found = [None; 13];
+    let mut found = [None; 14];
     let state = xkb::State::new(&keymap);
 
     for raw in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
@@ -164,6 +169,7 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         comma: codes.next().context("keymap has no comma key")?,
         period: codes.next().context("keymap has no period key")?,
         o: codes.next().context("keymap has no O key")?,
+        lshift: codes.next().context("keymap has no left Shift key")?,
     };
 
     let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
@@ -303,6 +309,7 @@ impl InputBackend {
             TapKey::Comma => self.keycodes.comma,
             TapKey::Period => self.keycodes.period,
             TapKey::O => self.keycodes.o,
+            TapKey::LShift => self.keycodes.lshift,
         };
         evdev_keycode(xkb)
     }
@@ -523,6 +530,7 @@ mod tests {
         );
         assert_eq!(codes.period, 60);
         assert_eq!(codes.o, 32);
+        assert_eq!(codes.lshift, 50);
         // wlroots shifts virtual key events by the XKB keycode offset.
         assert_eq!(
             (
@@ -546,5 +554,6 @@ mod tests {
         );
         assert_eq!(evdev_keycode(codes.period), 52);
         assert_eq!(evdev_keycode(codes.o), 24);
+        assert_eq!(evdev_keycode(codes.lshift), 42);
     }
 }

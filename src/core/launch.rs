@@ -200,7 +200,7 @@ pub async fn run_box(account: u32) -> Result<()> {
         // Give the game a moment to map its window, then direct all virtual
         // input towards it.
         sleep(Duration::from_millis(600)).await;
-        focus_game(&socket);
+        focus_game(&socket, account);
     }
 
     Ok(())

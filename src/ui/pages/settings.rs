@@ -9,6 +9,7 @@ use gtk4::{
 };
 
 use crate::core::config::GatherConfig;
+use crate::log_error;
 
 pub fn build_page(
     base_speed: Rc<Cell<f64>>,
@@ -68,7 +69,7 @@ pub fn build_page(
             let mut current = config.borrow_mut();
             apply(&mut current, spin.value());
             if let Err(error) = current.save_settings(account) {
-                eprintln!("failed to save settings for account {account}: {error:#}");
+                log_error!(account, "failed to save settings: {error:#}");
             }
         });
         row.append(&label);

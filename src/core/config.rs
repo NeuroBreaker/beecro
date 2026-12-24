@@ -8,18 +8,20 @@ use anyhow::{Context, Result, anyhow};
 
 use super::{
     env::runtime_dir,
-    patterns::PatternKind,
-    route::{FieldKind, SprinklerKind},
+    patterns::{PatternKind, PatternOptions, PatternSize},
+    route::{FieldKind, MoveMethod, SprinklerKind},
 };
 
 /// BSS has six hive slots. Slot 6 is the default used by Natro Macro.
 pub const DEFAULT_HIVE_SLOT: u32 = 6;
 pub const DEFAULT_OCR_INTERVAL_MS: u64 = 5_000;
-pub const DEFAULT_FULL_PERCENT: u32 = 100;
+pub const DEFAULT_FULL_PERCENT: u32 = 95;
 /// Base BSS movement speed without temporary buffs, in studs per second.
 pub const DEFAULT_BASE_SPEED: f64 = 28.0;
 /// Roblox MouseSensitivity where 1.0 is the game default.
 pub const DEFAULT_SENSITIVITY: f64 = 1.0;
+/// Number of bees in the hive, used by Natro's route branch thresholds.
+pub const DEFAULT_HIVE_BEES: u32 = 50;
 
 /// Everything the headless input helper needs to know.
 ///
@@ -28,20 +30,24 @@ pub const DEFAULT_SENSITIVITY: f64 = 1.0;
 /// app, the nested Sway IPC socket or any shared memory to do its job.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GatherConfig {
+    /// Account number used to tag log lines.
+    pub account: u32,
     /// WAYLAND_DISPLAY of the nested Sway that hosts the game.
     pub display: String,
-    /// Number of horizontal cells of the field.
-    pub cols: u32,
-    /// Number of vertical cells of the field.
-    pub rows: u32,
     /// Base BSS movement speed (without temporary buffs), in studs/s.
     pub base_speed: f64,
     /// Roblox camera sensitivity, where 1.0 is the game default.
     pub sensitivity: f64,
     /// Field coverage pattern (Natro Macro style).
     pub pattern: PatternKind,
+    /// Natro Macro pattern size, repetitions and direction options.
+    pub pattern_options: PatternOptions,
     /// Field whose Natro travel path is used after a respawn.
     pub field: FieldKind,
+    /// Natro movement method for field and planter routes (Cannon or Walk).
+    pub move_method: MoveMethod,
+    /// Number of bees in the hive (0..=50), used by route branches.
+    pub hive_bees: u32,
     /// Sprinkler placed after arriving at the field (None disables it).
     pub sprinkler: SprinklerKind,
     /// Hive slot (1..=6) used as the starting point for the field route.
@@ -55,26 +61,23 @@ pub struct GatherConfig {
 }
 
 impl GatherConfig {
-    pub fn new(
-        display: String,
-        cols: u32,
-        rows: u32,
-        base_speed: f64,
-        pattern: PatternKind,
-    ) -> Self {
+    pub fn new(account: u32, display: String, base_speed: f64, pattern: PatternKind) -> Self {
         let base_speed = if base_speed.is_finite() {
             base_speed.clamp(1.0, 500.0)
         } else {
             DEFAULT_BASE_SPEED
         };
+        let field = FieldKind::default();
         Self {
+            account,
             display,
-            cols: cols.max(2),
-            rows: rows.max(2),
             base_speed,
             sensitivity: DEFAULT_SENSITIVITY,
             pattern,
-            field: FieldKind::default(),
+            pattern_options: field.defaults().pattern_options,
+            field,
+            move_method: MoveMethod::default(),
+            hive_bees: DEFAULT_HIVE_BEES,
             sprinkler: SprinklerKind::default(),
             hive_slot: DEFAULT_HIVE_SLOT,
             ocr_enabled: true,
@@ -85,6 +88,24 @@ impl GatherConfig {
 
     pub fn with_field(mut self, field: FieldKind) -> Self {
         self.field = field;
+        self
+    }
+
+    pub fn with_pattern_options(mut self, options: PatternOptions) -> Self {
+        self.pattern_options = PatternOptions {
+            reps: options.reps.clamp(1, 9),
+            ..options
+        };
+        self
+    }
+
+    pub fn with_move_method(mut self, move_method: MoveMethod) -> Self {
+        self.move_method = move_method;
+        self
+    }
+
+    pub fn with_hive_bees(mut self, hive_bees: u32) -> Self {
+        self.hive_bees = hive_bees.min(50);
         self
     }
 
@@ -120,9 +141,11 @@ impl GatherConfig {
     }
 
     /// Returns `Ok(Some(config))` when this process was started as
-    /// `beecro --gather <display> <cols> <rows> <base_speed> <pattern>
+    /// `beecro --gather <display> <base_speed> <pattern>
     /// [hive_slot] [ocr_interval_ms] [full_percent] [on|off] [field]
-    /// [sprinkler] [sensitivity]`.
+    /// [sprinkler] [sensitivity] [move_method] [hive_bees]
+    /// [pattern_size] [pattern_reps] [facing_corner] [invert_fb] [invert_lr]
+    /// [account]`.
     pub fn from_args() -> Result<Option<Self>> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let Some(position) = args.iter().position(|arg| arg == "--gather") else {
@@ -138,11 +161,6 @@ impl GatherConfig {
                 .get(index)
                 .map(String::as_str)
                 .ok_or_else(|| anyhow!("missing {name} for --gather"))
-        };
-        let parse_u32 = |index: usize, name: &str| -> Result<u32> {
-            let raw = get(index, name)?;
-            raw.parse::<u32>()
-                .map_err(|error| anyhow!("invalid {name}: {error}"))
         };
         let parse_speed = |index: usize, name: &str| -> Result<f64> {
             let raw = get(index, name)?;
@@ -166,46 +184,91 @@ impl GatherConfig {
                 .map_err(|error| anyhow!("invalid {name}: {error}"))
         };
 
-        let pattern_name = get(4, "pattern")?;
+        let pattern_name = get(2, "pattern")?;
         let pattern = PatternKind::parse(pattern_name)
             .ok_or_else(|| anyhow!("unknown pattern: {pattern_name}"))?;
-        let hive_slot = parse_optional_u32(5, "hive slot")?.unwrap_or(DEFAULT_HIVE_SLOT);
-        let ocr_interval_ms = parse_optional(6, "OCR interval")?.unwrap_or(DEFAULT_OCR_INTERVAL_MS);
-        let full_percent =
-            parse_optional_u32(7, "full backpack percentage")?.unwrap_or(DEFAULT_FULL_PERCENT);
-        let ocr_enabled = match values.get(8) {
+        let hive_slot = parse_optional_u32(3, "hive slot")?.unwrap_or(DEFAULT_HIVE_SLOT);
+        let ocr_interval_ms = parse_optional(4, "OCR interval")?.unwrap_or(DEFAULT_OCR_INTERVAL_MS);
+        let ocr_enabled = match values.get(6) {
             Some(raw) => parse_switch(raw)
                 .ok_or_else(|| anyhow!("invalid OCR switch: {raw} (expected on or off)"))?,
             None => true,
         };
-        let field = match values.get(9) {
+        let field = match values.get(7) {
             Some(raw) => FieldKind::parse(raw).ok_or_else(|| anyhow!("unknown field: {raw}"))?,
             None => FieldKind::default(),
         };
-        let sprinkler = match values.get(10) {
+        let field_defaults = field.defaults();
+        let full_percent = parse_optional_u32(5, "full backpack percentage")?
+            .unwrap_or(field_defaults.full_percent);
+        let sprinkler = match values.get(8) {
             Some(raw) => {
                 SprinklerKind::parse(raw).ok_or_else(|| anyhow!("unknown sprinkler: {raw}"))?
             }
             None => SprinklerKind::default(),
         };
-        let sensitivity = match values.get(11) {
+        let sensitivity = match values.get(9) {
             Some(raw) => raw
                 .parse::<f64>()
                 .map_err(|error| anyhow!("invalid sensitivity: {error}"))?,
             None => DEFAULT_SENSITIVITY,
         };
+        let move_method = match values.get(10) {
+            Some(raw) => {
+                MoveMethod::parse(raw).ok_or_else(|| anyhow!("unknown move method: {raw}"))?
+            }
+            None => MoveMethod::default(),
+        };
+        let hive_bees = parse_optional_u32(11, "hive bees")?.unwrap_or(DEFAULT_HIVE_BEES);
+        let pattern_size = match values.get(12) {
+            Some(raw) => {
+                PatternSize::parse(raw).ok_or_else(|| anyhow!("unknown pattern size: {raw}"))?
+            }
+            None => field_defaults.pattern_options.size,
+        };
+        let pattern_reps =
+            parse_optional_u32(13, "pattern reps")?.unwrap_or(field_defaults.pattern_options.reps);
+        let parse_option_switch = |index: usize, name: &str, default: bool| -> Result<bool> {
+            match values.get(index) {
+                Some(raw) => parse_switch(raw)
+                    .ok_or_else(|| anyhow!("invalid {name}: {raw} (expected on or off)")),
+                None => Ok(default),
+            }
+        };
+        let pattern_options = PatternOptions {
+            size: pattern_size,
+            reps: pattern_reps,
+            facing_corner: parse_option_switch(
+                14,
+                "facing corner",
+                field_defaults.pattern_options.facing_corner,
+            )?,
+            invert_fb: parse_option_switch(
+                15,
+                "invert F/B",
+                field_defaults.pattern_options.invert_fb,
+            )?,
+            invert_lr: parse_option_switch(
+                16,
+                "invert L/R",
+                field_defaults.pattern_options.invert_lr,
+            )?,
+        };
+        let account = parse_optional_u32(17, "account")?.unwrap_or(1);
 
         Ok(Self::new(
+            account,
             get(0, "display")?.to_owned(),
-            parse_u32(1, "columns")?,
-            parse_u32(2, "rows")?,
-            parse_speed(3, "base speed")?,
+            parse_speed(1, "base speed")?,
             pattern,
         )
         .with_field(field)
         .with_sprinkler(sprinkler)
         .with_sensitivity(sensitivity)
         .with_hive_slot(hive_slot)
+        .with_move_method(move_method)
+        .with_hive_bees(hive_bees)
+        .with_pattern_options(pattern_options)
         .with_ocr(ocr_enabled, ocr_interval_ms, full_percent))
     }
 
@@ -214,8 +277,6 @@ impl GatherConfig {
         vec![
             "--gather".to_owned(),
             self.display.clone(),
-            self.cols.to_string(),
-            self.rows.to_string(),
             self.base_speed.to_string(),
             self.pattern.as_str().to_owned(),
             self.hive_slot.to_string(),
@@ -225,6 +286,14 @@ impl GatherConfig {
             self.field.as_str().to_owned(),
             self.sprinkler.as_str().to_owned(),
             self.sensitivity.to_string(),
+            self.move_method.as_str().to_owned(),
+            self.hive_bees.to_string(),
+            self.pattern_options.size.as_str().to_owned(),
+            self.pattern_options.reps.to_string(),
+            switch(self.pattern_options.facing_corner).to_owned(),
+            switch(self.pattern_options.invert_fb).to_owned(),
+            switch(self.pattern_options.invert_lr).to_owned(),
+            self.account.to_string(),
         ]
     }
 
@@ -245,9 +314,7 @@ impl GatherConfig {
     /// Settings as written to `control_path` by the GUI.
     pub fn control_line(&self) -> String {
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {}\n",
-            self.cols,
-            self.rows,
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             self.base_speed,
             self.pattern.as_str(),
             self.hive_slot,
@@ -256,7 +323,15 @@ impl GatherConfig {
             switch(self.ocr_enabled),
             self.field.as_str(),
             self.sprinkler.as_str(),
-            self.sensitivity
+            self.sensitivity,
+            self.move_method.as_str(),
+            self.hive_bees,
+            self.pattern_options.size.as_str(),
+            self.pattern_options.reps,
+            switch(self.pattern_options.facing_corner),
+            switch(self.pattern_options.invert_fb),
+            switch(self.pattern_options.invert_lr),
+            self.account
         )
     }
 
@@ -273,7 +348,7 @@ impl GatherConfig {
     /// Loads persisted settings; missing or invalid files fall back to defaults.
     pub fn load_settings(account: u32) -> Option<Self> {
         let path = Self::settings_path(account).ok()?;
-        Self::load_settings_file(&path)
+        Self::load_settings_file(&path, account)
     }
 
     pub fn save_settings(&self, account: u32) -> Result<()> {
@@ -281,7 +356,7 @@ impl GatherConfig {
         self.save_settings_file(&path)
     }
 
-    fn load_settings_file(path: &Path) -> Option<Self> {
+    fn load_settings_file(path: &Path, account: u32) -> Option<Self> {
         let text = fs::read_to_string(path).ok()?;
         let mut values = std::collections::HashMap::new();
         for line in text.lines() {
@@ -310,39 +385,76 @@ impl GatherConfig {
                 None => Some(default),
             }
         };
-        let pattern = match values.get("pattern") {
-            Some(raw) => PatternKind::parse(raw)?,
-            None => PatternKind::default(),
-        };
         let field = match values.get("field") {
             Some(raw) => FieldKind::parse(raw)?,
             None => FieldKind::default(),
+        };
+        let field_defaults = field.defaults();
+        let pattern = match values.get("pattern") {
+            Some(raw) => PatternKind::parse(raw)?,
+            None => field_defaults.pattern,
         };
         let sprinkler = match values.get("sprinkler") {
             Some(raw) => SprinklerKind::parse(raw)?,
             None => SprinklerKind::default(),
         };
+        let move_method = match values.get("move_method") {
+            Some(raw) => MoveMethod::parse(raw)?,
+            None => MoveMethod::default(),
+        };
         let ocr_enabled = match values.get("ocr_enabled") {
             Some(raw) => parse_switch(raw)?,
             None => true,
         };
+        let pattern_size = match values.get("pattern_size") {
+            Some(raw) => PatternSize::parse(raw)?,
+            None => field_defaults.pattern_options.size,
+        };
+        let pattern_reps = u32::try_from(number(
+            "pattern_reps",
+            field_defaults.pattern_options.reps as u64,
+        )?)
+        .ok()?;
+        let bool_setting = |key: &str, default: bool| -> Option<bool> {
+            match values.get(key) {
+                Some(raw) => parse_switch(raw),
+                None => Some(default),
+            }
+        };
 
         Some(
             Self::new(
+                account,
                 String::new(),
-                u32::try_from(number("columns", 2)?).ok()?,
-                u32::try_from(number("rows", 2)?).ok()?,
                 float("base_speed", DEFAULT_BASE_SPEED)?,
                 pattern,
             )
             .with_field(field)
+            .with_move_method(move_method)
+            .with_hive_bees(u32::try_from(number("hive_bees", DEFAULT_HIVE_BEES as u64)?).ok()?)
             .with_sprinkler(sprinkler)
             .with_sensitivity(float("sensitivity", DEFAULT_SENSITIVITY)?)
             .with_hive_slot(u32::try_from(number("hive_slot", DEFAULT_HIVE_SLOT as u64)?).ok()?)
+            .with_pattern_options(PatternOptions {
+                size: pattern_size,
+                reps: pattern_reps,
+                facing_corner: bool_setting(
+                    "pattern_facing_corner",
+                    field_defaults.pattern_options.facing_corner,
+                )?,
+                invert_fb: bool_setting(
+                    "pattern_invert_fb",
+                    field_defaults.pattern_options.invert_fb,
+                )?,
+                invert_lr: bool_setting(
+                    "pattern_invert_lr",
+                    field_defaults.pattern_options.invert_lr,
+                )?,
+            })
             .with_ocr(
                 ocr_enabled,
                 number("ocr_interval_ms", DEFAULT_OCR_INTERVAL_MS)?,
-                u32::try_from(number("full_percent", DEFAULT_FULL_PERCENT as u64)?).ok()?,
+                u32::try_from(number("full_percent", field_defaults.full_percent as u64)?).ok()?,
             ),
         )
     }
@@ -357,24 +469,34 @@ impl GatherConfig {
         let temporary = path.with_extension("tmp");
         let text = format!(
             concat!(
-                "columns = {}\n",
-                "rows = {}\n",
                 "base_speed = {:?}\n",
                 "sensitivity = {:?}\n",
                 "pattern = \"{}\"\n",
+                "pattern_size = \"{}\"\n",
+                "pattern_reps = {}\n",
+                "pattern_facing_corner = {}\n",
+                "pattern_invert_fb = {}\n",
+                "pattern_invert_lr = {}\n",
                 "field = \"{}\"\n",
+                "move_method = \"{}\"\n",
+                "hive_bees = {}\n",
                 "sprinkler = \"{}\"\n",
                 "hive_slot = {}\n",
                 "ocr_enabled = {}\n",
                 "ocr_interval_ms = {}\n",
                 "full_percent = {}\n",
             ),
-            self.cols,
-            self.rows,
             self.base_speed,
             self.sensitivity,
             self.pattern.as_str(),
+            self.pattern_options.size.as_str(),
+            self.pattern_options.reps,
+            self.pattern_options.facing_corner,
+            self.pattern_options.invert_fb,
+            self.pattern_options.invert_lr,
             self.field.as_str(),
+            self.move_method.as_str(),
+            self.hive_bees,
             self.sprinkler.as_str(),
             self.hive_slot,
             self.ocr_enabled,
@@ -396,11 +518,6 @@ impl GatherConfig {
                 .get(index)
                 .copied()
                 .ok_or_else(|| anyhow!("missing {name} in control settings"))
-        };
-        let parse_u32 = |index: usize, name: &str| -> Result<u32> {
-            get(index, name)?
-                .parse::<u32>()
-                .map_err(|error| anyhow!("invalid {name}: {error}"))
         };
         let parse_speed = |index: usize, name: &str| -> Result<f64> {
             get(index, name)?
@@ -424,47 +541,80 @@ impl GatherConfig {
                 .map_err(|error| anyhow!("invalid {name}: {error}"))
         };
 
-        let pattern_name = get(3, "pattern")?;
+        let pattern_name = get(1, "pattern")?;
         let pattern = PatternKind::parse(pattern_name)
             .ok_or_else(|| anyhow!("unknown pattern: {pattern_name}"))?;
-        let hive_slot = parse_optional_u32(4, "hive slot")?.unwrap_or(DEFAULT_HIVE_SLOT);
-        let ocr_interval_ms = parse_optional(5, "OCR interval")?.unwrap_or(DEFAULT_OCR_INTERVAL_MS);
+        let hive_slot = parse_optional_u32(2, "hive slot")?.unwrap_or(DEFAULT_HIVE_SLOT);
+        let ocr_interval_ms = parse_optional(3, "OCR interval")?.unwrap_or(DEFAULT_OCR_INTERVAL_MS);
         let full_percent =
-            parse_optional_u32(6, "full backpack percentage")?.unwrap_or(DEFAULT_FULL_PERCENT);
+            parse_optional_u32(4, "full backpack percentage")?.unwrap_or(DEFAULT_FULL_PERCENT);
         let previous_switch = self.ocr_enabled;
-        let ocr_enabled = match values.get(7) {
+        let ocr_enabled = match values.get(5) {
             Some(raw) => parse_switch(raw)
                 .ok_or_else(|| anyhow!("invalid OCR switch: {raw} (expected on or off)"))?,
             None => previous_switch,
         };
-        let field = match values.get(8) {
+        let field = match values.get(6) {
             Some(raw) => FieldKind::parse(raw).ok_or_else(|| anyhow!("unknown field: {raw}"))?,
             None => self.field,
         };
-        let sprinkler = match values.get(9) {
+        let sprinkler = match values.get(7) {
             Some(raw) => {
                 SprinklerKind::parse(raw).ok_or_else(|| anyhow!("unknown sprinkler: {raw}"))?
             }
             None => self.sprinkler,
         };
-        let sensitivity = match values.get(10) {
+        let sensitivity = match values.get(8) {
             Some(raw) => raw
                 .parse::<f64>()
                 .map_err(|error| anyhow!("invalid sensitivity: {error}"))?,
             None => self.sensitivity,
         };
+        let move_method = match values.get(9) {
+            Some(raw) => {
+                MoveMethod::parse(raw).ok_or_else(|| anyhow!("unknown move method: {raw}"))?
+            }
+            None => self.move_method,
+        };
+        let hive_bees = parse_optional_u32(10, "hive bees")?.unwrap_or(self.hive_bees);
+        let mut pattern_options = self.pattern_options;
+        if let Some(raw) = values.get(11) {
+            pattern_options.size =
+                PatternSize::parse(raw).ok_or_else(|| anyhow!("unknown pattern size: {raw}"))?;
+        }
+        if let Some(raw) = values.get(12) {
+            pattern_options.reps = raw
+                .parse::<u32>()
+                .map_err(|error| anyhow!("invalid pattern reps: {error}"))?;
+        }
+        let parse_option_switch = |index: usize, name: &str, previous: bool| -> Result<bool> {
+            match values.get(index) {
+                Some(raw) => parse_switch(raw)
+                    .ok_or_else(|| anyhow!("invalid {name}: {raw} (expected on or off)")),
+                None => Ok(previous),
+            }
+        };
+        pattern_options.facing_corner =
+            parse_option_switch(13, "facing corner", pattern_options.facing_corner)?;
+        pattern_options.invert_fb =
+            parse_option_switch(14, "invert F/B", pattern_options.invert_fb)?;
+        pattern_options.invert_lr =
+            parse_option_switch(15, "invert L/R", pattern_options.invert_lr)?;
+        let account = parse_optional_u32(16, "account")?.unwrap_or(self.account);
 
         *self = Self::new(
+            account,
             self.display.clone(),
-            parse_u32(0, "columns")?,
-            parse_u32(1, "rows")?,
-            parse_speed(2, "base speed")?,
+            parse_speed(0, "base speed")?,
             pattern,
         )
         .with_field(field)
+        .with_move_method(move_method)
+        .with_hive_bees(hive_bees)
         .with_sprinkler(sprinkler)
         .with_sensitivity(sensitivity)
         .with_hive_slot(hive_slot)
+        .with_pattern_options(pattern_options)
         .with_ocr(ocr_enabled, ocr_interval_ms, full_percent);
         Ok(())
     }
@@ -485,54 +635,92 @@ fn parse_switch(raw: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_FULL_PERCENT, DEFAULT_HIVE_SLOT, DEFAULT_OCR_INTERVAL_MS, DEFAULT_SENSITIVITY,
-        GatherConfig,
+        DEFAULT_FULL_PERCENT, DEFAULT_HIVE_BEES, DEFAULT_HIVE_SLOT, DEFAULT_OCR_INTERVAL_MS,
+        DEFAULT_SENSITIVITY, GatherConfig,
     };
-    use crate::core::patterns::PatternKind;
-    use crate::core::route::{FieldKind, SprinklerKind};
+    use crate::core::patterns::{PatternKind, PatternOptions, PatternSize};
+    use crate::core::route::{FieldKind, MoveMethod, SprinklerKind};
+
+    fn pattern_options() -> PatternOptions {
+        PatternOptions {
+            size: PatternSize::L,
+            reps: 4,
+            facing_corner: true,
+            invert_fb: true,
+            invert_lr: true,
+        }
+    }
 
     #[test]
     fn control_settings_round_trip() {
-        let original = GatherConfig::new("wayland-1".into(), 8, 5, 28.0, PatternKind::Diamonds)
+        let original = GatherConfig::new(2, "wayland-1".into(), 28.0, PatternKind::Diamonds)
+            .with_pattern_options(pattern_options())
             .with_field(FieldKind::Sunflower)
+            .with_move_method(MoveMethod::Walk)
+            .with_hive_bees(12)
             .with_sprinkler(SprinklerKind::Diamond)
             .with_sensitivity(1.5)
             .with_hive_slot(3)
             .with_ocr(true, 2_500, 97);
-        let mut updated = GatherConfig::new("wayland-1".into(), 4, 3, 32.2, PatternKind::Snake);
+        let mut updated = GatherConfig::new(1, "wayland-1".into(), 32.2, PatternKind::Snake);
 
         updated.apply_control(&original.control_line()).unwrap();
         assert_eq!(updated, original);
 
-        assert!(updated.apply_control("4 3").is_err());
-        assert!(updated.apply_control("4 3 28.0 NoSuch").is_err());
+        assert!(updated.apply_control("28.0").is_err());
+        assert!(updated.apply_control("28.0 NoSuch").is_err());
         assert!(
             updated
-                .apply_control("4 3 28.0 Snake 6 5000 100 maybe")
+                .apply_control("28.0 Snake 6 5000 100 maybe")
                 .is_err()
         );
         assert!(
             updated
-                .apply_control("4 3 28.0 Snake 6 5000 100 on PineTree NoSuch")
+                .apply_control("28.0 Snake 6 5000 100 on PineTree NoSuch")
                 .is_err()
         );
         assert!(
             updated
-                .apply_control("4294967296 3 28.0 Snake 6 5000 100 on PineTree None")
+                .apply_control("28.0 Snake 4294967296 5000 100 on PineTree None")
+                .is_err()
+        );
+        assert!(
+            updated
+                .apply_control("28.0 Snake 6 5000 100 on PineTree None 1.0 Sideways")
+                .is_err()
+        );
+        assert!(
+            updated
+                .apply_control("28.0 Snake 6 5000 100 on PineTree None 1.0 Cannon many")
+                .is_err()
+        );
+        assert!(
+            updated
+                .apply_control("28.0 Snake 6 5000 100 on PineTree None 1.0 Cannon 50 XXXL")
+                .is_err()
+        );
+        assert!(
+            updated
+                .apply_control("28.0 Snake 6 5000 100 on PineTree None 1.0 Cannon 50 M many")
                 .is_err()
         );
     }
 
     #[test]
     fn default_settings_fill_omitted_fields() {
-        let mut config = GatherConfig::new("wayland-1".into(), 4, 3, 32.2, PatternKind::Snake);
-        config.apply_control("5 4 28.0 Lines").unwrap();
-        assert_eq!(config.cols, 5);
-        assert_eq!(config.rows, 4);
+        let mut config = GatherConfig::new(1, "wayland-1".into(), 32.2, PatternKind::Snake);
+        config.apply_control("28.0 Lines").unwrap();
+        assert_eq!(config.account, 1);
         assert_eq!(config.base_speed, 28.0);
         assert_eq!(config.pattern, PatternKind::Lines);
-        assert_eq!(config.field, FieldKind::PineTree);
-        assert_eq!(config.sprinkler, SprinklerKind::None);
+        assert_eq!(
+            config.pattern_options,
+            FieldKind::Sunflower.defaults().pattern_options
+        );
+        assert_eq!(config.field, FieldKind::Sunflower);
+        assert_eq!(config.move_method, MoveMethod::Cannon);
+        assert_eq!(config.hive_bees, DEFAULT_HIVE_BEES);
+        assert_eq!(config.sprinkler, SprinklerKind::Supreme);
         assert_eq!(config.sensitivity, DEFAULT_SENSITIVITY);
         assert_eq!(config.hive_slot, DEFAULT_HIVE_SLOT);
         assert_eq!(config.ocr_interval_ms, DEFAULT_OCR_INTERVAL_MS);
@@ -542,8 +730,11 @@ mod tests {
 
     #[test]
     fn helper_arguments_round_trip() {
-        let original = GatherConfig::new("wayland-2".into(), 6, 5, 32.2, PatternKind::Fork)
+        let original = GatherConfig::new(5, "wayland-2".into(), 32.2, PatternKind::Fork)
+            .with_pattern_options(pattern_options())
             .with_field(FieldKind::Coconut)
+            .with_move_method(MoveMethod::Walk)
+            .with_hive_bees(30)
             .with_sprinkler(SprinklerKind::Golden)
             .with_sensitivity(0.75)
             .with_hive_slot(2)
@@ -555,23 +746,32 @@ mod tests {
 
         let defaults = vec![
             "wayland-2".to_owned(),
-            "6".to_owned(),
-            "5".to_owned(),
             "32.2".to_owned(),
             "Snake".to_owned(),
         ];
         let parsed = GatherConfig::from_helper_values(&defaults).unwrap();
+        assert_eq!(parsed.account, 1);
         assert_eq!(parsed.hive_slot, DEFAULT_HIVE_SLOT);
-        assert_eq!(parsed.field, FieldKind::PineTree);
-        assert_eq!(parsed.sprinkler, SprinklerKind::None);
+        assert_eq!(
+            parsed.pattern_options,
+            FieldKind::Sunflower.defaults().pattern_options
+        );
+        assert_eq!(parsed.field, FieldKind::Sunflower);
+        assert_eq!(parsed.move_method, MoveMethod::Cannon);
+        assert_eq!(parsed.hive_bees, DEFAULT_HIVE_BEES);
+        assert_eq!(parsed.sprinkler, SprinklerKind::Supreme);
         assert_eq!(parsed.sensitivity, DEFAULT_SENSITIVITY);
+        assert_eq!(parsed.full_percent, DEFAULT_FULL_PERCENT);
         assert!(parsed.ocr_enabled);
     }
 
     #[test]
     fn settings_file_round_trip() {
-        let original = GatherConfig::new("".into(), 7, 4, 31.5, PatternKind::Diamonds)
+        let original = GatherConfig::new(4, "".into(), 31.5, PatternKind::Diamonds)
+            .with_pattern_options(pattern_options())
             .with_field(FieldKind::Rose)
+            .with_move_method(MoveMethod::Walk)
+            .with_hive_bees(8)
             .with_sprinkler(SprinklerKind::Supreme)
             .with_sensitivity(0.5)
             .with_hive_slot(2)
@@ -584,12 +784,14 @@ mod tests {
 
         original.save_settings_file(&path).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("columns = 7\n"));
+        assert!(saved.contains("pattern_size = \"L\"\n"));
+        assert!(!saved.contains("columns"));
+        assert!(saved.contains("pattern_invert_fb = true\n"));
         assert!(saved.contains("ocr_enabled = false\n"));
-        assert_eq!(GatherConfig::load_settings_file(&path), Some(original));
+        assert_eq!(GatherConfig::load_settings_file(&path, 4), Some(original));
 
         std::fs::write(&path, "broken").unwrap();
-        assert_eq!(GatherConfig::load_settings_file(&path), None);
+        assert_eq!(GatherConfig::load_settings_file(&path, 4), None);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

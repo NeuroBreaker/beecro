@@ -18,9 +18,10 @@ use super::buffs::SpeedMonitor;
 use super::config::GatherConfig;
 use super::navigate::MovementKey;
 use super::ocr::{self, Pollen};
-use super::patterns::{PathRunner, PatternIter, PatternKind, PlannedStep};
+use super::patterns::{PatternIter, PatternKind, Step};
 use super::route::{self, TravelAction};
 use super::wayland::{InputBackend, TapKey};
+use crate::{log_info, log_warn};
 
 const RESPAWN_KEY_HOLD: Duration = Duration::from_millis(50);
 const RESPAWN_KEY_GAP: Duration = Duration::from_millis(300);
@@ -31,10 +32,14 @@ const SPRINKLER_JUMP_DELAY: Duration = Duration::from_millis(200);
 const SPRINKLER_KEY_HOLD: Duration = Duration::from_millis(20);
 const SPRINKLER_REST: Duration = Duration::from_millis(500);
 const CANNON_JUMP_HOLD: Duration = Duration::from_millis(100);
-const CANNON_SEARCH_STEP_TILES: f32 = 1.0;
-// Natro's 10 jump cycles cover up to ~30 tiles right; with a single jump the
-// crawl must cover the same remaining distance before giving up.
-const CANNON_SEARCH_STEPS: usize = 30;
+const CANNON_POLL_TIMEOUT: Duration = Duration::from_secs(10);
+const SPRINKLER_TEMPLATE_WIDTH: usize = 11;
+const SPRINKLER_TEMPLATE_HEIGHT: usize = 13;
+const SPRINKLER_TOP_MARGIN: usize = 75;
+const SPRINKLER_COLOR_TOLERANCE: u8 = 50;
+const SPRINKLER_COLORS: [[u8; 3]; 2] = [[1, 216, 255], [142, 255, 255]];
+const DRIFT_STEP: Duration = Duration::from_millis(20);
+const DRIFT_MAX_STEPS: usize = 300;
 const CONVERT_NO_OCR_WAIT: Duration = Duration::from_secs(2);
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(120);
 const CONVERT_FIRST_READING_TIMEOUT: Duration = Duration::from_secs(10);
@@ -115,15 +120,14 @@ pub fn run(config: GatherConfig) -> Result<()> {
         .context("could not locate the helper control file")?;
 
     let mut input = InputBackend::connect().context("could not start input backend")?;
-    let mut ocr = OcrMonitor::spawn(config.display.clone());
+    let mut ocr = OcrMonitor::spawn(config.display.clone(), config.account);
     ocr.configure(&config);
     let mut speed = SpeedMonitor::spawn(config.display.clone(), config.base_speed);
     speed.configure(config.base_speed);
 
-    let mut pattern_iter = PatternIter::new(config.pattern, 6);
-    let mut runner = PathRunner::new(config.cols, config.rows);
+    let mut pattern_iter = PatternIter::with_options(config.pattern, config.pattern_options);
     let mut ocr_armed = true;
-    let mut resume_step: Option<PlannedStep> = None;
+    let mut resume_step: Option<Step> = None;
     // Both a fresh Start and Start after Stop respawn and travel to the
     // selected field before running the pattern.
     let mut pending_transition = true;
@@ -143,14 +147,12 @@ pub fn run(config: GatherConfig) -> Result<()> {
             let reset_requested = reset_route.swap(false, Ordering::Relaxed);
             let previous_field = config.field;
             let previous_pattern = config.pattern;
-            let previous_cols = config.cols;
-            let previous_rows = config.rows;
+            let previous_pattern_options = config.pattern_options;
             let rebuild = apply_control_file(&control_path, &mut config, reset_requested);
             if reset_requested
                 || config.field != previous_field
                 || config.pattern != previous_pattern
-                || config.cols != previous_cols
-                || config.rows != previous_rows
+                || config.pattern_options != previous_pattern_options
             {
                 pending_transition = true;
                 ocr_armed = true;
@@ -180,12 +182,17 @@ pub fn run(config: GatherConfig) -> Result<()> {
             )? {
                 TransitionResult::Completed => {
                     pending_transition = false;
-                    reset_gather_route(&config, &mut pattern_iter, &mut runner);
+                    reset_gather_route(&config, &mut pattern_iter);
+                    resume_step = None;
                     if config.ocr_enabled {
                         ocr.activate();
                     }
                     input.hold_left_button()?;
-                    eprintln!("arrived at {}; gathering route reset", config.field.label());
+                    log_info!(
+                        config.account,
+                        "arrived at {}; gathering route reset",
+                        config.field.label()
+                    );
                     continue;
                 }
                 TransitionResult::Interrupted => {
@@ -212,15 +219,46 @@ pub fn run(config: GatherConfig) -> Result<()> {
         }
 
         if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
-            log_full_backpack(pollen, config.field);
+            log_full_backpack(config.account, pollen, config.field);
             ocr.deactivate();
             input.release_all()?;
             pending_transition = true;
             continue;
         }
 
-        let mut step = next_step(&mut resume_step, &mut runner, &mut pattern_iter);
-        let keycodes = input.keycodes(&step.keys);
+        let mut step = next_step(&mut resume_step, &mut pattern_iter);
+        if let Some(wait) = step.wait {
+            let mut full_pollen = None;
+            let remaining_wait = {
+                let mut poll = || {
+                    if stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed) {
+                        return true;
+                    }
+                    if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
+                        full_pollen = Some(pollen);
+                        return true;
+                    }
+                    false
+                };
+                wait_for(wait, &mut poll)
+            };
+            if let Some(pollen) = full_pollen {
+                log_full_backpack(config.account, pollen, config.field);
+                ocr.deactivate();
+                input.release_all()?;
+                pending_transition = true;
+                continue;
+            }
+            if !remaining_wait.is_zero() {
+                step.wait = Some(remaining_wait);
+                resume_step = Some(step);
+            } else {
+                pattern_iter.take_cycle_finished();
+            }
+            continue;
+        }
+
+        let keycodes = input.keycodes(step.keys);
 
         let mut full_pollen = None;
         let remaining = {
@@ -234,11 +272,16 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 }
                 false
             };
-            input.walk_tiles(&keycodes, step.tiles, || speed.speed(), &mut poll)?
+            input.walk_tiles(
+                &keycodes,
+                step.tiles,
+                || speed.speed_with_cap(step.haste_cap),
+                &mut poll,
+            )?
         };
 
         if let Some(pollen) = full_pollen {
-            log_full_backpack(pollen, config.field);
+            log_full_backpack(config.account, pollen, config.field);
             ocr.deactivate();
             input.release_all()?;
             pending_transition = true;
@@ -247,6 +290,8 @@ pub fn run(config: GatherConfig) -> Result<()> {
         if remaining > 0.0 {
             step.tiles = remaining;
             resume_step = Some(step);
+        } else if pattern_iter.take_cycle_finished() && config.pattern != PatternKind::Stationary {
+            drift_compensate(&mut input, &config, &stop, &idle)?;
         }
     }
 
@@ -255,47 +300,51 @@ pub fn run(config: GatherConfig) -> Result<()> {
     input
         .release_all()
         .context("could not release gathered input")?;
-    eprintln!("gather stopped, input released");
+    log_info!(config.account, "gather stopped, input released");
     Ok(())
 }
 
 fn announce(config: &GatherConfig) {
-    eprintln!(
-        "gathering on {}: {} ({}x{}), {} pattern, base speed {:.2} studs/s",
+    log_info!(
+        config.account,
+        "gathering on {}: {} ({}), {} pattern, base speed {:.2} studs/s",
         config.display,
         config.field.label(),
-        config.cols,
-        config.rows,
+        config.move_method.label(),
         config.pattern.label(),
         config.base_speed
     );
 }
 
-fn next_step(
-    resume_step: &mut Option<PlannedStep>,
-    runner: &mut PathRunner,
-    pattern_iter: &mut PatternIter,
-) -> PlannedStep {
+fn next_step(resume_step: &mut Option<Step>, pattern_iter: &mut PatternIter) -> Step {
     resume_step
         .take()
-        .unwrap_or_else(|| runner.plan(pattern_iter.next().expect("patterns repeat forever")))
+        .unwrap_or_else(|| pattern_iter.next().expect("patterns repeat forever"))
 }
 
-fn reset_gather_route(
-    config: &GatherConfig,
-    pattern_iter: &mut PatternIter,
-    runner: &mut PathRunner,
-) {
-    *pattern_iter = PatternIter::new(config.pattern, 6);
-    *runner = if config.pattern == PatternKind::CornerXSnake {
-        PathRunner::at_bottom_left(config.cols, config.rows)
-    } else {
-        PathRunner::new(config.cols, config.rows)
-    };
+fn reset_gather_route(config: &GatherConfig, pattern_iter: &mut PatternIter) {
+    *pattern_iter = PatternIter::with_options(config.pattern, config.pattern_options);
 }
 
-fn log_full_backpack(pollen: Pollen, field: crate::core::route::FieldKind) {
-    eprintln!(
+/// Waits for `duration` while polling Pause/Stop and OCR, returning the
+/// remaining time if interrupted early.
+fn wait_for(duration: Duration, interrupted: &mut impl FnMut() -> bool) -> Duration {
+    let deadline = Instant::now() + duration;
+    loop {
+        if interrupted() {
+            return deadline.saturating_duration_since(Instant::now());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Duration::ZERO;
+        }
+        thread::sleep((deadline - now).min(Duration::from_millis(20)));
+    }
+}
+
+fn log_full_backpack(account: u32, pollen: Pollen, field: crate::core::route::FieldKind) {
+    log_info!(
+        account,
         "backpack full at {:.1}% ({}/{}), respawning and traveling to {}",
         pollen.percent(),
         pollen.current,
@@ -328,9 +377,163 @@ fn cannon_visible(display: &str) -> bool {
     ocr::red_cannon_visible(display).unwrap_or(false)
 }
 
-/// Natro Macro `nm_gotoCannon`: hop forward/right up the ramp and stop when
-/// the cannon prompt appears at the top centre. Returns `false` only when
-/// Pause/Stop interrupted the approach; an unreachable cannon is an error.
+fn is_sprinkler_pixel(rgb: &[u8]) -> bool {
+    SPRINKLER_COLORS.iter().any(|color| {
+        rgb[0].abs_diff(color[0]) <= SPRINKLER_COLOR_TOLERANCE
+            && rgb[1].abs_diff(color[1]) <= SPRINKLER_COLOR_TOLERANCE
+            && rgb[2].abs_diff(color[2]) <= SPRINKLER_COLOR_TOLERANCE
+    })
+}
+
+/// Find the solid 11x13 neon-blue saturator template from Natro's
+/// `nm_LocateSprinkler`, searching below the top 75 px of the HUD.
+fn locate_sprinkler_in_ppm(ppm: &ocr::Ppm) -> Option<(usize, usize)> {
+    if ppm.width < SPRINKLER_TEMPLATE_WIDTH
+        || ppm.height < SPRINKLER_TOP_MARGIN + SPRINKLER_TEMPLATE_HEIGHT
+    {
+        return None;
+    }
+    let center_x = ppm.width / 2;
+    let center_y = ppm.height / 2;
+    let mut best: Option<((usize, usize), usize)> = None;
+    for y in SPRINKLER_TOP_MARGIN..=ppm.height - SPRINKLER_TEMPLATE_HEIGHT {
+        for x in 0..=ppm.width - SPRINKLER_TEMPLATE_WIDTH {
+            let pixel = |dx: usize, dy: usize| {
+                let offset = ((y + dy) * ppm.width + x + dx) * 3;
+                &ppm.pixels[offset..offset + 3]
+            };
+            if !is_sprinkler_pixel(pixel(
+                SPRINKLER_TEMPLATE_WIDTH / 2,
+                SPRINKLER_TEMPLATE_HEIGHT / 2,
+            )) {
+                continue;
+            }
+            let mut matched = true;
+            'template: for dy in 0..SPRINKLER_TEMPLATE_HEIGHT {
+                for dx in 0..SPRINKLER_TEMPLATE_WIDTH {
+                    if !is_sprinkler_pixel(pixel(dx, dy)) {
+                        matched = false;
+                        break 'template;
+                    }
+                }
+            }
+            if matched {
+                let px = x + SPRINKLER_TEMPLATE_WIDTH / 2;
+                let py = y + SPRINKLER_TEMPLATE_HEIGHT / 2;
+                let distance = px.abs_diff(center_x).pow(2) + py.abs_diff(center_y).pow(2);
+                if best.is_none_or(|(_, closest)| distance < closest) {
+                    best = Some(((x, y), distance));
+                }
+            }
+        }
+    }
+    best.map(|(position, _)| position)
+}
+
+fn capture_sprinkler(display: &str) -> Result<Option<(usize, usize, usize, usize)>> {
+    let screenshot = ocr::capture_screen(display)?;
+    let ppm = ocr::parse_ppm(&screenshot)?;
+    Ok(locate_sprinkler_in_ppm(&ppm).map(|(x, y)| (x, y, ppm.width, ppm.height)))
+}
+
+/// Natro Macro `nm_fieldDriftCompensation`: if the saturator is outside the
+/// centre box after a complete pattern cycle, walk towards it until the
+/// camera puts it back in the box.
+fn drift_compensate(
+    input: &mut InputBackend,
+    config: &GatherConfig,
+    stop: &AtomicBool,
+    idle: &AtomicBool,
+) -> Result<()> {
+    let interrupted = || stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed);
+    if interrupted() {
+        return Ok(());
+    }
+    let Ok(Some((_, _, width, height))) = capture_sprinkler(&config.display) else {
+        return Ok(());
+    };
+    let win_up = (height as f64 / 2.14).floor() as usize;
+    let win_down = (height as f64 / 1.88).floor() as usize;
+    let win_left = (width as f64 / 2.14).floor() as usize;
+    let win_right = (width as f64 / 1.88).floor() as usize;
+    let left_key = input.keycodes(&[MovementKey::A]);
+    let right_key = input.keycodes(&[MovementKey::D]);
+    let forward_key = input.keycodes(&[MovementKey::W]);
+    let back_key = input.keycodes(&[MovementKey::S]);
+
+    for _ in 0..DRIFT_MAX_STEPS {
+        if interrupted() {
+            input.release_keys()?;
+            return Ok(());
+        }
+        let mut located = match capture_sprinkler(&config.display) {
+            Ok(location) => location,
+            Err(_) => break,
+        };
+        if located.is_none() {
+            for _ in 0..25 {
+                if interrupted() {
+                    input.release_keys()?;
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(20));
+                located = match capture_sprinkler(&config.display) {
+                    Ok(location) => location,
+                    Err(_) => break,
+                };
+                if located.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some((x, y, _, _)) = located else {
+            break;
+        };
+        let mut keys = Vec::new();
+        if x < win_left {
+            keys.push(left_key[0]);
+        } else if x > win_right {
+            keys.push(right_key[0]);
+        }
+        if y < win_up {
+            keys.push(forward_key[0]);
+        } else if y > win_down {
+            keys.push(back_key[0]);
+        }
+        if keys.is_empty() {
+            break;
+        }
+        input.press_keys(&keys)?;
+        let interrupted = wait_interrupted(DRIFT_STEP, &interrupted);
+        input.release_some(&keys)?;
+        if interrupted {
+            return Ok(());
+        }
+    }
+    input.release_keys()?;
+    Ok(())
+}
+
+fn zoom_out_camera(
+    input: &mut InputBackend,
+    times: u8,
+    interrupted: &impl Fn() -> bool,
+) -> Result<bool> {
+    for _ in 0..times {
+        if !input.tap_key(TapKey::O, RESPAWN_KEY_HOLD, interrupted)? {
+            return Ok(false);
+        }
+        if wait_interrupted(Duration::from_millis(50), interrupted) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Natro Macro `nm_gotoCannon`: jump up the ramp, slide right, hold Right
+/// while watching for the prompt, then back up in 1.5-tile steps if the prompt
+/// was overrun. Retries from the ramp up to 10 times. Returns `false` only
+/// when Pause/Stop interrupted the approach.
 fn run_to_cannon(
     input: &mut InputBackend,
     config: &GatherConfig,
@@ -338,55 +541,107 @@ fn run_to_cannon(
     interrupted: &impl Fn() -> bool,
 ) -> Result<bool> {
     let right = input.keycodes(&[MovementKey::D]);
+    let left = input.keycodes(&[MovementKey::A]);
     let forward = input.keycodes(&[MovementKey::W]);
     let space = input.tap_keycode(TapKey::Space);
 
-    if interrupted() {
-        return Ok(false);
-    }
-    // One jump up the ramp, then slide right towards the cannon.
-    input.press_keys(&[space, right[0]])?;
-    if wait_interrupted(CANNON_JUMP_HOLD, interrupted) {
-        return Ok(false);
-    }
-    input.release_some(&[space])?;
-    input.wait_tiles(2.0, || speed.speed(), interrupted)?;
-    if interrupted() {
-        return Ok(false);
-    }
-    input.press_keys(&[forward[0]])?;
-    input.wait_tiles(1.5, || speed.speed(), interrupted)?;
-    input.release_all()?;
-    if interrupted() {
-        return Ok(false);
-    }
-    if cannon_visible(&config.display) {
-        return Ok(true);
-    }
+    for _ in 0..10 {
+        if interrupted() {
+            input.release_keys()?;
+            return Ok(false);
+        }
+        input.release_keys()?;
+        input.press_keys(&[space, right[0]])?;
+        if wait_interrupted(CANNON_JUMP_HOLD, interrupted) {
+            input.release_keys()?;
+            return Ok(false);
+        }
+        input.release_some(&[space])?;
+        input.wait_tiles(2.0, || speed.speed(), interrupted)?;
+        if interrupted() {
+            input.release_keys()?;
+            return Ok(false);
+        }
+        input.release_some(&[right[0]])?;
+        input.press_keys(&[forward[0], right[0]])?;
+        input.wait_tiles(1.5, || speed.speed(), interrupted)?;
+        if interrupted() {
+            input.release_keys()?;
+            return Ok(false);
+        }
+        input.release_some(&[forward[0], right[0]])?;
 
-    // A grim screenshot takes about a second on the nested compositor, so
-    // stop before every prompt check instead of sliding while capturing.
-    for _ in 0..CANNON_SEARCH_STEPS {
+        input.press_keys(&[right[0]])?;
+        let started = Instant::now();
+        let mut found = false;
+        while !interrupted() && started.elapsed() < CANNON_POLL_TIMEOUT {
+            if cannon_visible(&config.display) {
+                found = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        input.release_some(&[right[0]])?;
         if interrupted() {
+            input.release_keys()?;
             return Ok(false);
         }
-        input.walk_tiles(
-            &right,
-            CANNON_SEARCH_STEP_TILES,
-            || speed.speed(),
-            interrupted,
-        )?;
-        if interrupted() {
+
+        if found {
+            let mut still_visible = false;
+            for attempt in 1..=10 {
+                if interrupted() {
+                    input.release_keys()?;
+                    return Ok(false);
+                }
+                if attempt == 10 {
+                    break;
+                }
+                if wait_interrupted(Duration::from_millis(500), interrupted) {
+                    input.release_keys()?;
+                    return Ok(false);
+                }
+                if cannon_visible(&config.display) {
+                    still_visible = true;
+                    break;
+                }
+                input.walk_tiles(&left, 1.5, || speed.speed(), interrupted)?;
+                if interrupted() {
+                    input.release_keys()?;
+                    return Ok(false);
+                }
+            }
+            if still_visible {
+                return Ok(true);
+            }
+        }
+
+        // Natro's path-side nm_Reset + nm_gotoRamp before retrying.
+        for (key, after) in [
+            (TapKey::Escape, RESPAWN_KEY_GAP),
+            (TapKey::R, RESPAWN_KEY_GAP),
+            (TapKey::Enter, RESPAWN_WAIT),
+        ] {
+            if !input.tap_key(key, RESPAWN_KEY_HOLD, interrupted)? {
+                return Ok(false);
+            }
+            if wait_interrupted(after, interrupted) {
+                return Ok(false);
+            }
+        }
+        if !zoom_out_camera(input, 5, interrupted)? {
             return Ok(false);
         }
-        if cannon_visible(&config.display) {
-            return Ok(true);
+        for action in route::hive_to_ramp(config.hive_slot) {
+            if let TravelAction::Walk { keys, tiles } = action {
+                let keycodes = input.keycodes(keys);
+                input.walk_tiles(&keycodes, tiles, || speed.speed(), interrupted)?;
+            }
         }
     }
 
     Err(anyhow!(
-        "cannon prompt was not detected after searching {:.0} tiles",
-        CANNON_SEARCH_STEPS as f32 * CANNON_SEARCH_STEP_TILES
+        "cannon prompt was not detected after 10 approach attempts"
     ))
 }
 
@@ -418,23 +673,18 @@ fn run_respawn_and_travel(
         }
     }
 
-    // O zooms the camera out; two presses after respawn restore the route view.
-    for _ in 0..2 {
-        if !input.tap_key(TapKey::O, RESPAWN_KEY_HOLD, interrupted)? {
-            return Ok(TransitionResult::Interrupted);
-        }
-        if wait_interrupted(RESPAWN_KEY_GAP, &interrupted) {
-            return Ok(TransitionResult::Interrupted);
-        }
+    // Natro's hive camera reset ends with ZoomOut 5.
+    if !zoom_out_camera(input, 5, &interrupted)? {
+        return Ok(TransitionResult::Interrupted);
     }
 
-    let mut actions = route::respawn_to_field(config.field, config.hive_slot, config.sprinkler);
-    actions.extend(route::pattern_start_route(
-        config.pattern,
+    let actions = route::respawn_to_field(
         config.field,
-        config.cols,
-        config.rows,
-    ));
+        config.hive_slot,
+        config.sprinkler,
+        config.move_method,
+        config.base_speed,
+    );
     for action in actions {
         if interrupted() {
             return Ok(TransitionResult::Interrupted);
@@ -446,6 +696,15 @@ fn run_respawn_and_travel(
             }
             TravelAction::Advance { tiles } => {
                 input.wait_tiles(tiles, || speed.speed(), &interrupted)?;
+            }
+            TravelAction::Move { keys, millis } => {
+                let keycodes = input.keycodes(keys);
+                input.press_keys(&keycodes)?;
+                let was_interrupted = wait_interrupted(Duration::from_millis(millis), &interrupted);
+                input.release_some(&keycodes)?;
+                if was_interrupted {
+                    return Ok(TransitionResult::Interrupted);
+                }
             }
             TravelAction::Hold { keys } => {
                 let keycodes = input.keycodes(keys);
@@ -560,11 +819,15 @@ fn wait_for_conversion(
 
         let elapsed = started.elapsed();
         if !saw_reading && elapsed >= CONVERT_FIRST_READING_TIMEOUT {
-            eprintln!("OCR did not report conversion progress; continuing to travel");
+            log_warn!(
+                config.account,
+                "OCR did not report conversion progress; continuing to travel"
+            );
             break;
         }
         if saw_reading && elapsed >= CONVERT_TIMEOUT {
-            eprintln!(
+            log_warn!(
+                config.account,
                 "backpack still full after {} s conversion wait; continuing to travel",
                 CONVERT_TIMEOUT.as_secs()
             );
@@ -577,7 +840,11 @@ fn wait_for_conversion(
     // Restore the normal gather OCR interval (and enabled switch).
     ocr.configure(config);
     if finished {
-        eprintln!("backpack converted, continuing to {}", config.field.label());
+        log_info!(
+            config.account,
+            "backpack converted, continuing to {}",
+            config.field.label()
+        );
     }
     interrupted()
 }
@@ -595,7 +862,7 @@ fn apply_control_file(
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return reset_requested,
         Err(error) => {
-            eprintln!("could not read control settings: {error}");
+            log_warn!(config.account, "could not read control settings: {error}");
             return reset_requested;
         }
     };
@@ -605,7 +872,10 @@ fn apply_control_file(
     match config.apply_control(&text) {
         Ok(()) => reset_requested || *config != previous,
         Err(error) => {
-            eprintln!("ignoring invalid control settings: {error:#}");
+            log_warn!(
+                config.account,
+                "ignoring invalid control settings: {error:#}"
+            );
             reset_requested
         }
     }
@@ -624,6 +894,7 @@ enum OcrEvent {
 /// noticed even during a long held leg. An epoch counter discards results
 /// that were captured before Pause/Stop or before a transition.
 struct OcrMonitor {
+    account: u32,
     active: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
     interval_ms: Arc<AtomicU64>,
@@ -635,7 +906,7 @@ struct OcrMonitor {
 }
 
 impl OcrMonitor {
-    fn spawn(display: String) -> Self {
+    fn spawn(display: String, account: u32) -> Self {
         let active = Arc::new(AtomicBool::new(false));
         let enabled = Arc::new(AtomicBool::new(true));
         let interval_ms = Arc::new(AtomicU64::new(crate::core::config::DEFAULT_OCR_INTERVAL_MS));
@@ -661,6 +932,7 @@ impl OcrMonitor {
         });
 
         Self {
+            account,
             active,
             enabled,
             interval_ms,
@@ -757,7 +1029,7 @@ impl OcrMonitor {
             None => true,
         };
         if should_log {
-            eprintln!("OCR unavailable: {message}");
+            log_warn!(self.account, "OCR unavailable: {message}");
             self.last_error = Some((message, now));
         }
     }
@@ -825,27 +1097,60 @@ fn ocr_worker(
 
 #[cfg(test)]
 mod tests {
-    use super::next_step;
-    use crate::core::patterns::{PathRunner, PatternIter, PatternKind};
+    use super::{locate_sprinkler_in_ppm, next_step};
+    use crate::core::ocr;
+    use crate::core::patterns::{PatternIter, PatternKind};
+
+    fn ppm_with_block(color: [u8; 3], block: Option<(usize, usize, usize)>) -> Vec<u8> {
+        let (width, height) = (100, 160);
+        let mut data = format!("P6\n{width} {height}\n255\n").into_bytes();
+        let mut pixels = vec![0_u8; width * height * 3];
+        if let Some((x0, y0, size)) = block {
+            for y in y0..y0 + 13 {
+                for x in x0..x0 + size {
+                    let offset = (y * width + x) * 3;
+                    pixels[offset..offset + 3].copy_from_slice(&color);
+                }
+            }
+        }
+        data.extend(pixels);
+        data
+    }
+
+    #[test]
+    fn locates_neon_sprinkler_template_below_hud() {
+        let data = ppm_with_block([1, 216, 255], Some((40, 80, 11)));
+        let ppm = ocr::parse_ppm(&data).unwrap();
+        assert_eq!(locate_sprinkler_in_ppm(&ppm), Some((40, 80)));
+
+        let data = ppm_with_block([142, 255, 255], Some((12, 90, 11)));
+        let winter = ocr::parse_ppm(&data).unwrap();
+        assert_eq!(locate_sprinkler_in_ppm(&winter), Some((12, 90)));
+
+        let data = ppm_with_block([1, 216, 255], Some((40, 80, 10)));
+        let partial = ocr::parse_ppm(&data).unwrap();
+        assert_eq!(locate_sprinkler_in_ppm(&partial), None);
+    }
 
     #[test]
     fn interrupted_leg_resumes_before_advancing_the_pattern() {
-        let mut runner = PathRunner::new(100, 100);
         let mut pattern = PatternIter::new(PatternKind::Snake, 6);
         let mut resume = None;
-        let first = next_step(&mut resume, &mut runner, &mut pattern);
+        let first = next_step(&mut resume, &mut pattern);
         assert_eq!(first.tiles, 11.0);
 
-        resume = Some(super::PlannedStep {
-            keys: first.keys.clone(),
+        resume = Some(super::Step {
+            keys: first.keys,
             tiles: 4.0,
+            wait: None,
+            haste_cap: first.haste_cap,
         });
-        let resumed = next_step(&mut resume, &mut runner, &mut pattern);
+        let resumed = next_step(&mut resume, &mut pattern);
         assert_eq!(resumed.keys, first.keys);
         assert_eq!(resumed.tiles, 4.0);
 
-        let next = next_step(&mut resume, &mut runner, &mut pattern);
-        assert_eq!(next.keys, vec![crate::core::navigate::MovementKey::S]);
+        let next = next_step(&mut resume, &mut pattern);
+        assert_eq!(next.keys, &[crate::core::navigate::MovementKey::W]);
         assert_eq!(next.tiles, 1.0);
     }
 }
