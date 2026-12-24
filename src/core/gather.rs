@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use signal_hook::{
     consts::signal::{SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2},
     flag::register,
@@ -18,23 +18,23 @@ use super::buffs::SpeedMonitor;
 use super::config::GatherConfig;
 use super::navigate::MovementKey;
 use super::ocr::{self, Pollen};
-use super::patterns::{PathRunner, PatternIter};
+use super::patterns::{PathRunner, PatternIter, PatternKind, PlannedStep};
 use super::route::{self, TravelAction};
 use super::wayland::{InputBackend, TapKey};
 
 const RESPAWN_KEY_HOLD: Duration = Duration::from_millis(50);
 const RESPAWN_KEY_GAP: Duration = Duration::from_millis(300);
 const RESPAWN_WAIT: Duration = Duration::from_millis(5_000);
-const ROTATE_KEY_HOLD: Duration = Duration::from_millis(20);
 const ROTATE_KEY_GAP: Duration = Duration::from_millis(20);
 const CONVERT_KEY_HOLD: Duration = Duration::from_millis(100);
+const SPRINKLER_JUMP_DELAY: Duration = Duration::from_millis(200);
+const SPRINKLER_KEY_HOLD: Duration = Duration::from_millis(20);
+const SPRINKLER_REST: Duration = Duration::from_millis(500);
 const CANNON_JUMP_HOLD: Duration = Duration::from_millis(100);
-const CANNON_DETECT_WINDOW: Duration = Duration::from_millis(200);
-const CANNON_SETTLE_WAIT: Duration = Duration::from_millis(500);
-const CANNON_AIM_FIRST: Duration = Duration::from_millis(925);
-const CANNON_FLIGHT_STEER: Duration = Duration::from_millis(4_500);
-const CANNON_AIM_RIGHT: Duration = Duration::from_millis(500);
-const CANNON_FLIGHT_WAIT: Duration = Duration::from_millis(2_000);
+const CANNON_SEARCH_STEP_TILES: f32 = 1.0;
+// Natro's 10 jump cycles cover up to ~30 tiles right; with a single jump the
+// crawl must cover the same remaining distance before giving up.
+const CANNON_SEARCH_STEPS: usize = 30;
 const CONVERT_NO_OCR_WAIT: Duration = Duration::from_secs(2);
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(120);
 const CONVERT_FIRST_READING_TIMEOUT: Duration = Duration::from_secs(10);
@@ -47,7 +47,7 @@ const OCR_ERROR_REPEAT: Duration = Duration::from_secs(60);
 /// - SIGUSR1 — pause: release the key and the left button, keep the route
 ///   position and the virtual devices;
 /// - SIGHUP — stop: release everything and discard the route position, so the
-///   next Start respawns, travels to Pine Tree Field and starts fresh;
+///   next Start respawns, travels to the selected field and starts fresh;
 /// - SIGUSR2 — start/resume: apply the settings written by the GUI to the
 ///   helper's control file and start walking;
 /// - SIGTERM/SIGINT — release everything and exit.
@@ -57,6 +57,20 @@ const OCR_ERROR_REPEAT: Duration = Duration::from_secs(60);
 /// across Pause/Stop/Start avoids that entirely while still letting Start pick
 /// up changes made in the GUI.
 pub fn run(config: GatherConfig) -> Result<()> {
+    if let Some(expected_parent) = std::env::var("BEECRO_PARENT_PID")
+        .ok()
+        .and_then(|pid| pid.parse::<i32>().ok())
+    {
+        // SAFETY: prctl only installs a parent-death signal for this process.
+        unsafe {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+        }
+        // SAFETY: getppid has no preconditions.
+        if unsafe { libc::getppid() } != expected_parent {
+            return Ok(());
+        }
+    }
+
     // SAFETY: this process is a single-purpose helper and no other thread
     // reads or writes environment variables.
     unsafe { std::env::set_var("WAYLAND_DISPLAY", &config.display) };
@@ -109,8 +123,9 @@ pub fn run(config: GatherConfig) -> Result<()> {
     let mut pattern_iter = PatternIter::new(config.pattern, 6);
     let mut runner = PathRunner::new(config.cols, config.rows);
     let mut ocr_armed = true;
-    // Both a fresh Start and Start after Stop respawn and travel to Pine Tree
-    // Field before running the selected pattern.
+    let mut resume_step: Option<PlannedStep> = None;
+    // Both a fresh Start and Start after Stop respawn and travel to the
+    // selected field before running the pattern.
     let mut pending_transition = true;
 
     announce(&config);
@@ -126,13 +141,21 @@ pub fn run(config: GatherConfig) -> Result<()> {
 
         if start_requested.swap(false, Ordering::Relaxed) {
             let reset_requested = reset_route.swap(false, Ordering::Relaxed);
+            let previous_field = config.field;
+            let previous_pattern = config.pattern;
+            let previous_cols = config.cols;
+            let previous_rows = config.rows;
             let rebuild = apply_control_file(&control_path, &mut config, reset_requested);
-            if reset_requested {
+            if reset_requested
+                || config.field != previous_field
+                || config.pattern != previous_pattern
+                || config.cols != previous_cols
+                || config.rows != previous_rows
+            {
                 pending_transition = true;
                 ocr_armed = true;
             }
             if rebuild {
-                reset_gather_route(&config, &mut pattern_iter, &mut runner);
                 announce(&config);
             }
             ocr.configure(&config);
@@ -144,6 +167,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
         // the middle of that sequence resumes it from the respawn on Start so
         // the character never ends up halfway along a route.
         if pending_transition {
+            resume_step = None;
             ocr.deactivate();
             match run_respawn_and_travel(
                 &mut input,
@@ -161,7 +185,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
                         ocr.activate();
                     }
                     input.hold_left_button()?;
-                    eprintln!("arrived at Pine Tree Field; gathering route reset");
+                    eprintln!("arrived at {}; gathering route reset", config.field.label());
                     continue;
                 }
                 TransitionResult::Interrupted => {
@@ -188,18 +212,18 @@ pub fn run(config: GatherConfig) -> Result<()> {
         }
 
         if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
-            log_full_backpack(pollen);
+            log_full_backpack(pollen, config.field);
             ocr.deactivate();
             input.release_all()?;
             pending_transition = true;
             continue;
         }
 
-        let step = runner.plan(pattern_iter.next().expect("patterns repeat forever"));
+        let mut step = next_step(&mut resume_step, &mut runner, &mut pattern_iter);
         let keycodes = input.keycodes(&step.keys);
 
         let mut full_pollen = None;
-        {
+        let remaining = {
             let mut poll = || {
                 if stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed) {
                     return true;
@@ -210,15 +234,19 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 }
                 false
             };
-            input.walk_tiles(&keycodes, step.tiles, || speed.speed(), &mut poll)?;
-        }
+            input.walk_tiles(&keycodes, step.tiles, || speed.speed(), &mut poll)?
+        };
 
         if let Some(pollen) = full_pollen {
-            log_full_backpack(pollen);
+            log_full_backpack(pollen, config.field);
             ocr.deactivate();
             input.release_all()?;
             pending_transition = true;
             continue;
+        }
+        if remaining > 0.0 {
+            step.tiles = remaining;
+            resume_step = Some(step);
         }
     }
 
@@ -233,13 +261,24 @@ pub fn run(config: GatherConfig) -> Result<()> {
 
 fn announce(config: &GatherConfig) {
     eprintln!(
-        "gathering on {}: {}x{} field, {} pattern, base speed {:.2} studs/s",
+        "gathering on {}: {} ({}x{}), {} pattern, base speed {:.2} studs/s",
         config.display,
+        config.field.label(),
         config.cols,
         config.rows,
         config.pattern.label(),
         config.base_speed
     );
+}
+
+fn next_step(
+    resume_step: &mut Option<PlannedStep>,
+    runner: &mut PathRunner,
+    pattern_iter: &mut PatternIter,
+) -> PlannedStep {
+    resume_step
+        .take()
+        .unwrap_or_else(|| runner.plan(pattern_iter.next().expect("patterns repeat forever")))
 }
 
 fn reset_gather_route(
@@ -248,15 +287,20 @@ fn reset_gather_route(
     runner: &mut PathRunner,
 ) {
     *pattern_iter = PatternIter::new(config.pattern, 6);
-    *runner = PathRunner::new(config.cols, config.rows);
+    *runner = if config.pattern == PatternKind::CornerXSnake {
+        PathRunner::at_bottom_left(config.cols, config.rows)
+    } else {
+        PathRunner::new(config.cols, config.rows)
+    };
 }
 
-fn log_full_backpack(pollen: Pollen) {
+fn log_full_backpack(pollen: Pollen, field: crate::core::route::FieldKind) {
     eprintln!(
-        "backpack full at {:.1}% ({}/{}), respawning and traveling to Pine Tree Field",
+        "backpack full at {:.1}% ({}/{}), respawning and traveling to {}",
         pollen.percent(),
         pollen.current,
-        pollen.capacity
+        pollen.capacity,
+        field.label()
     );
 }
 
@@ -285,8 +329,8 @@ fn cannon_visible(display: &str) -> bool {
 }
 
 /// Natro Macro `nm_gotoCannon`: hop forward/right up the ramp and stop when
-/// the cannon prompt appears at the top centre. Returns `false` when
-/// Pause/Stop interrupted the approach.
+/// the cannon prompt appears at the top centre. Returns `false` only when
+/// Pause/Stop interrupted the approach; an unreachable cannon is an error.
 fn run_to_cannon(
     input: &mut InputBackend,
     config: &GatherConfig,
@@ -295,110 +339,55 @@ fn run_to_cannon(
 ) -> Result<bool> {
     let right = input.keycodes(&[MovementKey::D]);
     let forward = input.keycodes(&[MovementKey::W]);
-    let left = input.keycodes(&[MovementKey::A]);
     let space = input.tap_keycode(TapKey::Space);
-    let mut found = false;
 
-    for _ in 0..10 {
-        if interrupted() {
-            return Ok(false);
-        }
-        input.press_keys(&[space, right[0]])?;
-        if wait_interrupted(CANNON_JUMP_HOLD, interrupted) {
-            return Ok(false);
-        }
-        input.release_some(&[space])?;
-        input.wait_tiles(2.0, || speed.speed(), interrupted)?;
-        if interrupted() {
-            return Ok(false);
-        }
-        input.press_keys(&[forward[0]])?;
-        input.wait_tiles(1.5, || speed.speed(), interrupted)?;
-        if interrupted() {
-            return Ok(false);
-        }
-        input.release_some(&[forward[0]])?;
-
-        // Match Natro: keep sliding right while polling the prompt, then
-        // release all keys before the overrun correction.
-        let deadline = Instant::now() + CANNON_DETECT_WINDOW;
-        while Instant::now() < deadline {
-            if interrupted() {
-                return Ok(false);
-            }
-            if cannon_visible(&config.display) {
-                found = true;
-                break;
-            }
-        }
-        input.release_all()?;
-        if found {
-            break;
-        }
+    if interrupted() {
+        return Ok(false);
     }
-
-    if !found {
-        eprintln!("cannon prompt was not detected; trying to launch anyway");
+    // One jump up the ramp, then slide right towards the cannon.
+    input.press_keys(&[space, right[0]])?;
+    if wait_interrupted(CANNON_JUMP_HOLD, interrupted) {
+        return Ok(false);
+    }
+    input.release_some(&[space])?;
+    input.wait_tiles(2.0, || speed.speed(), interrupted)?;
+    if interrupted() {
+        return Ok(false);
+    }
+    input.press_keys(&[forward[0]])?;
+    input.wait_tiles(1.5, || speed.speed(), interrupted)?;
+    input.release_all()?;
+    if interrupted() {
+        return Ok(false);
+    }
+    if cannon_visible(&config.display) {
         return Ok(true);
     }
 
-    for _ in 0..10 {
-        if wait_interrupted(CANNON_SETTLE_WAIT, interrupted) {
+    // A grim screenshot takes about a second on the nested compositor, so
+    // stop before every prompt check instead of sliding while capturing.
+    for _ in 0..CANNON_SEARCH_STEPS {
+        if interrupted() {
+            return Ok(false);
+        }
+        input.walk_tiles(
+            &right,
+            CANNON_SEARCH_STEP_TILES,
+            || speed.speed(),
+            interrupted,
+        )?;
+        if interrupted() {
             return Ok(false);
         }
         if cannon_visible(&config.display) {
             return Ok(true);
         }
-        input.walk_tiles(&left, 1.5, || speed.speed(), interrupted)?;
-        if interrupted() {
-            return Ok(false);
-        }
     }
-    eprintln!("could not settle in front of the cannon; trying to launch anyway");
-    Ok(true)
-}
 
-/// Natro Macro Pine Tree Cannon branch: interact with the cannon, aim right
-/// and back, then fire and rotate the camera back to the field.
-fn run_cannon_launch(input: &mut InputBackend, interrupted: &impl Fn() -> bool) -> Result<bool> {
-    let right = input.keycodes(&[MovementKey::D]);
-    let back = input.keycodes(&[MovementKey::S]);
-
-    if !input.tap_key(TapKey::E, CONVERT_KEY_HOLD, interrupted)? {
-        return Ok(false);
-    }
-    input.press_keys(&[right[0], back[0]])?;
-    if wait_interrupted(CANNON_AIM_FIRST, interrupted) {
-        return Ok(false);
-    }
-    for tap in 0..2 {
-        if !input.tap_key(TapKey::Space, ROTATE_KEY_HOLD, interrupted)? {
-            return Ok(false);
-        }
-        if tap == 0 && wait_interrupted(ROTATE_KEY_GAP, interrupted) {
-            return Ok(false);
-        }
-    }
-    if wait_interrupted(CANNON_FLIGHT_STEER, interrupted) {
-        return Ok(false);
-    }
-    input.release_some(&[back[0]])?;
-    if wait_interrupted(CANNON_AIM_RIGHT, interrupted) {
-        return Ok(false);
-    }
-    input.release_some(&[right[0]])?;
-    if !input.tap_key(TapKey::Space, ROTATE_KEY_HOLD, interrupted)? {
-        return Ok(false);
-    }
-    for _ in 0..4 {
-        if !input.tap_key(TapKey::Comma, ROTATE_KEY_HOLD, interrupted)? {
-            return Ok(false);
-        }
-        if wait_interrupted(ROTATE_KEY_GAP, interrupted) {
-            return Ok(false);
-        }
-    }
-    Ok(!wait_interrupted(CANNON_FLIGHT_WAIT, interrupted))
+    Err(anyhow!(
+        "cannon prompt was not detected after searching {:.0} tiles",
+        CANNON_SEARCH_STEPS as f32 * CANNON_SEARCH_STEP_TILES
+    ))
 }
 
 fn run_respawn_and_travel(
@@ -429,7 +418,24 @@ fn run_respawn_and_travel(
         }
     }
 
-    for action in route::respawn_to_pine_tree(config.hive_slot) {
+    // O zooms the camera out; two presses after respawn restore the route view.
+    for _ in 0..2 {
+        if !input.tap_key(TapKey::O, RESPAWN_KEY_HOLD, interrupted)? {
+            return Ok(TransitionResult::Interrupted);
+        }
+        if wait_interrupted(RESPAWN_KEY_GAP, &interrupted) {
+            return Ok(TransitionResult::Interrupted);
+        }
+    }
+
+    let mut actions = route::respawn_to_field(config.field, config.hive_slot, config.sprinkler);
+    actions.extend(route::pattern_start_route(
+        config.pattern,
+        config.field,
+        config.cols,
+        config.rows,
+    ));
+    for action in actions {
         if interrupted() {
             return Ok(TransitionResult::Interrupted);
         }
@@ -437,6 +443,41 @@ fn run_respawn_and_travel(
             TravelAction::Walk { keys, tiles } => {
                 let keycodes = input.keycodes(keys);
                 input.walk_tiles(&keycodes, tiles, || speed.speed(), &interrupted)?;
+            }
+            TravelAction::Advance { tiles } => {
+                input.wait_tiles(tiles, || speed.speed(), &interrupted)?;
+            }
+            TravelAction::Hold { keys } => {
+                let keycodes = input.keycodes(keys);
+                input.press_keys(&keycodes)?;
+            }
+            TravelAction::Release { keys } => {
+                let keycodes = input.keycodes(keys);
+                input.release_some(&keycodes)?;
+            }
+            TravelAction::Wait { millis } => {
+                if wait_interrupted(Duration::from_millis(millis), &interrupted) {
+                    return Ok(TransitionResult::Interrupted);
+                }
+            }
+            TravelAction::Tap {
+                key,
+                times,
+                hold_ms,
+            } => {
+                let hold_ms = if matches!(key, TapKey::Comma | TapKey::Period) {
+                    route::rotation_hold_ms(hold_ms, config.sensitivity)
+                } else {
+                    hold_ms
+                };
+                for _ in 0..times {
+                    if !input.tap_key(key, Duration::from_millis(hold_ms), interrupted)? {
+                        return Ok(TransitionResult::Interrupted);
+                    }
+                    if wait_interrupted(ROTATE_KEY_GAP, &interrupted) {
+                        return Ok(TransitionResult::Interrupted);
+                    }
+                }
             }
             TravelAction::ConvertPollen => {
                 if !input.tap_key(TapKey::E, CONVERT_KEY_HOLD, interrupted)? {
@@ -452,9 +493,21 @@ fn run_respawn_and_travel(
                     return Ok(TransitionResult::Interrupted);
                 }
             }
-            TravelAction::LaunchToPineTree => {
-                if !run_cannon_launch(input, &interrupted)? {
-                    input.release_all()?;
+            TravelAction::JumpSprinkler => {
+                let space = input.tap_keycode(TapKey::Space);
+                let one = input.tap_keycode(TapKey::One);
+                input.press_keys(&[space])?;
+                if wait_interrupted(SPRINKLER_JUMP_DELAY, &interrupted) {
+                    input.release_some(&[space])?;
+                    return Ok(TransitionResult::Interrupted);
+                }
+                input.press_keys(&[one])?;
+                if wait_interrupted(SPRINKLER_KEY_HOLD, &interrupted) {
+                    input.release_some(&[one, space])?;
+                    return Ok(TransitionResult::Interrupted);
+                }
+                input.release_some(&[one, space])?;
+                if wait_interrupted(SPRINKLER_REST, &interrupted) {
                     return Ok(TransitionResult::Interrupted);
                 }
             }
@@ -524,7 +577,7 @@ fn wait_for_conversion(
     // Restore the normal gather OCR interval (and enabled switch).
     ocr.configure(config);
     if finished {
-        eprintln!("backpack converted, continuing to Pine Tree Field");
+        eprintln!("backpack converted, continuing to {}", config.field.label());
     }
     interrupted()
 }
@@ -767,5 +820,32 @@ fn ocr_worker(
             break;
         }
         last_capture = Some(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_step;
+    use crate::core::patterns::{PathRunner, PatternIter, PatternKind};
+
+    #[test]
+    fn interrupted_leg_resumes_before_advancing_the_pattern() {
+        let mut runner = PathRunner::new(100, 100);
+        let mut pattern = PatternIter::new(PatternKind::Snake, 6);
+        let mut resume = None;
+        let first = next_step(&mut resume, &mut runner, &mut pattern);
+        assert_eq!(first.tiles, 11.0);
+
+        resume = Some(super::PlannedStep {
+            keys: first.keys.clone(),
+            tiles: 4.0,
+        });
+        let resumed = next_step(&mut resume, &mut runner, &mut pattern);
+        assert_eq!(resumed.keys, first.keys);
+        assert_eq!(resumed.tiles, 4.0);
+
+        let next = next_step(&mut resume, &mut runner, &mut pattern);
+        assert_eq!(next.keys, vec![crate::core::navigate::MovementKey::S]);
+        assert_eq!(next.tiles, 1.0);
     }
 }

@@ -53,7 +53,7 @@ impl Pollen {
         if self.capacity == 0 {
             0.0
         } else {
-            (self.current as f64 * 100.0 / self.capacity as f64) as f32
+            ((self.current as f64 * 100.0 / self.capacity as f64) as f32).min(100.0)
         }
     }
 
@@ -89,7 +89,9 @@ pub fn parse_pollen(text: &str) -> Option<Pollen> {
         {
             left_start -= 1;
         }
-        let current = parse_number(&chars[left_start..left_end])?;
+        let Some(current) = parse_number(&chars[left_start..left_end]) else {
+            continue;
+        };
 
         // Number to the right of the slash.
         let mut right_start = slash + 1;
@@ -132,9 +134,13 @@ pub fn parse_pollen(text: &str) -> Option<Pollen> {
                 break;
             }
         }
-        let capacity = parse_number(&right)?;
+        let Some(capacity) = parse_number(&right) else {
+            continue;
+        };
 
-        if capacity > 0 && current <= capacity {
+        // A misread digit can make OCR report current > capacity. It is still
+        // a valid Pollen reading and should count as full, not discard OCR.
+        if capacity > 0 {
             return Some(Pollen { current, capacity });
         }
     }
@@ -544,6 +550,15 @@ mod tests {
         assert_eq!(parse_pollen("0\n/\n11,708,512"), Some(zero));
         assert_eq!(parse_pollen("0/11,708,51 2"), Some(zero));
         assert_eq!(parse_pollen("0/11,708,512 3"), Some(zero));
+        assert_eq!(parse_pollen("/ 0/11,708,512 1"), Some(zero));
+
+        let overfull = Pollen {
+            current: 24_147_501,
+            capacity: 20_739_430,
+        };
+        assert_eq!(parse_pollen("24,147,501/20,739,430"), Some(overfull));
+        assert_eq!(overfull.percent(), 100.0);
+        assert!(overfull.is_full(100));
     }
 
     #[test]
@@ -583,9 +598,21 @@ mod tests {
         assert_eq!(parse_pollen("0123456"), None);
         assert_eq!(parse_pollen("1/"), None);
         assert_eq!(parse_pollen("/5"), None);
-        assert_eq!(parse_pollen("10/5"), None);
+        assert_eq!(
+            parse_pollen("10/5"),
+            Some(Pollen {
+                current: 10,
+                capacity: 5
+            })
+        );
         assert_eq!(parse_pollen("123/abc"), None);
-        assert_eq!(parse_pollen("1,000/999"), None);
+        assert_eq!(
+            parse_pollen("1,000/999"),
+            Some(Pollen {
+                current: 1000,
+                capacity: 999
+            })
+        );
         assert_eq!(parse_pollen("0/11,708,51"), None);
         assert_eq!(parse_pollen("0/11,708,51271"), None);
         assert_eq!(parse_pollen("0/11,,708"), None);

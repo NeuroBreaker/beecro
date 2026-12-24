@@ -2,6 +2,7 @@ use crate::core::config::GatherConfig;
 use crate::core::ipc::focus_game;
 use crate::core::launch::{run_box, saved_display, saved_socket};
 use crate::core::patterns::PatternKind;
+use crate::core::route::{FieldKind, SprinklerKind};
 use gtk::{
     Adjustment,
     Align::{End, Start},
@@ -12,7 +13,7 @@ use gtk::{
 };
 use gtk4 as gtk;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     process::{Child, Command, Stdio},
     rc::Rc,
     sync::{Arc, Mutex},
@@ -42,7 +43,12 @@ impl Drop for GatherSession {
     }
 }
 
-pub fn build_page(base_speed: Rc<Cell<f64>>) -> (GtkBox, GatherSession) {
+pub fn build_page(
+    base_speed: Rc<Cell<f64>>,
+    sensitivity: Rc<Cell<f64>>,
+    account: u32,
+    config: Rc<RefCell<GatherConfig>>,
+) -> (GtkBox, GatherSession) {
     let child: ChildSlot = Arc::new(Mutex::new(None));
 
     let page = GtkBox::builder()
@@ -94,17 +100,45 @@ pub fn build_page(base_speed: Rc<Cell<f64>>) -> (GtkBox, GatherSession) {
     pattern_row.append(&pattern_label);
     pattern_row.append(&pattern);
 
-    let field = GtkBox::new(Vertical, 6);
+    let field_label = Label::new(Some("Field"));
+    field_label.set_halign(Start);
+    let field = ComboBoxText::new();
+    for kind in FieldKind::ALL {
+        field.append(Some(kind.as_str()), kind.label());
+    }
+    field.set_active_id(Some(FieldKind::default().as_str()));
+    field.set_halign(End);
+
+    let field_row = GtkBox::new(Horizontal, 12);
+    field_row.append(&field_label);
+    field_row.append(&field);
+
+    let sprinkler_label = Label::new(Some("Sprinkler"));
+    sprinkler_label.set_halign(Start);
+    let sprinkler = ComboBoxText::new();
+    for kind in SprinklerKind::ALL {
+        sprinkler.append(Some(kind.as_str()), kind.label());
+    }
+    sprinkler.set_active_id(Some(SprinklerKind::default().as_str()));
+    sprinkler.set_halign(End);
+
+    let sprinkler_row = GtkBox::new(Horizontal, 12);
+    sprinkler_row.append(&sprinkler_label);
+    sprinkler_row.append(&sprinkler);
+
+    let options = GtkBox::new(Vertical, 6);
     for (label, spin) in [(&columns_label, &columns), (&rows_label, &rows)] {
         let row = GtkBox::new(Horizontal, 12);
         label.set_halign(Start);
         spin.set_halign(End);
         row.append(label);
         row.append(spin);
-        field.append(&row);
+        options.append(&row);
     }
-    field.append(&pattern_row);
-    field.append(&ocr_enabled);
+    options.append(&field_row);
+    options.append(&sprinkler_row);
+    options.append(&pattern_row);
+    options.append(&ocr_enabled);
     for (label, spin) in [
         (&hive_label, &hive_slot),
         (&full_label, &full_percent),
@@ -115,18 +149,102 @@ pub fn build_page(base_speed: Rc<Cell<f64>>) -> (GtkBox, GatherSession) {
         spin.set_halign(End);
         row.append(label);
         row.append(spin);
-        field.append(&row);
+        options.append(&row);
+    }
+
+    let initial = config.borrow().clone();
+    columns.set_value(initial.cols as f64);
+    rows.set_value(initial.rows as f64);
+    hive_slot.set_value(initial.hive_slot as f64);
+    full_percent.set_value(initial.full_percent as f64);
+    ocr_interval.set_value(initial.ocr_interval_ms as f64);
+    ocr_enabled.set_active(initial.ocr_enabled);
+    pattern.set_active_id(Some(initial.pattern.as_str()));
+    field.set_active_id(Some(initial.field.as_str()));
+    sprinkler.set_active_id(Some(initial.sprinkler.as_str()));
+
+    let persist: Rc<dyn Fn()> = {
+        let config = Rc::clone(&config);
+        let base_speed = Rc::clone(&base_speed);
+        let sensitivity = Rc::clone(&sensitivity);
+        let columns = columns.clone();
+        let rows = rows.clone();
+        let hive_slot = hive_slot.clone();
+        let full_percent = full_percent.clone();
+        let ocr_interval = ocr_interval.clone();
+        let ocr_enabled = ocr_enabled.clone();
+        let pattern = pattern.clone();
+        let field = field.clone();
+        let sprinkler = sprinkler.clone();
+        Rc::new(move || {
+            let settings = GatherConfig::new(
+                String::new(),
+                columns.value() as u32,
+                rows.value() as u32,
+                base_speed.get(),
+                pattern
+                    .active_id()
+                    .and_then(|id| PatternKind::parse(&id))
+                    .unwrap_or_default(),
+            )
+            .with_field(
+                field
+                    .active_id()
+                    .and_then(|id| FieldKind::parse(&id))
+                    .unwrap_or_default(),
+            )
+            .with_sprinkler(
+                sprinkler
+                    .active_id()
+                    .and_then(|id| SprinklerKind::parse(&id))
+                    .unwrap_or_default(),
+            )
+            .with_sensitivity(sensitivity.get())
+            .with_hive_slot(hive_slot.value() as u32)
+            .with_ocr(
+                ocr_enabled.is_active(),
+                ocr_interval.value() as u64,
+                full_percent.value() as u32,
+            );
+            *config.borrow_mut() = settings.clone();
+            if let Err(error) = settings.save_settings(account) {
+                eprintln!("failed to save settings for account {account}: {error:#}");
+            }
+        })
+    };
+    for spin in [&columns, &rows, &hive_slot, &full_percent, &ocr_interval] {
+        let persist = Rc::clone(&persist);
+        spin.connect_value_changed(move |_| persist());
+    }
+    for combo in [&pattern, &field, &sprinkler] {
+        let persist = Rc::clone(&persist);
+        combo.connect_changed(move |_| persist());
+    }
+    {
+        let persist = Rc::clone(&persist);
+        ocr_enabled.connect_toggled(move |_| persist());
     }
 
     // Connect launches the nested compositor and the game inside it.
     let connect_status = status.clone();
+    let connecting = Rc::new(Cell::new(false));
+    let connect_button = connect_btn.clone();
     connect_btn.connect_clicked(move |_| {
+        if connecting.replace(true) {
+            return;
+        }
         let status = connect_status.clone();
+        let connecting = Rc::clone(&connecting);
+        let button = connect_button.clone();
         status.set_text("Connecting...");
+        button.set_sensitive(false);
         // Local spawn keeps the GTK label on the main thread while the async
         // launcher runs on the Tokio runtime entered by `#[tokio::main]`.
         glib::spawn_future_local(async move {
-            match run_box().await {
+            let result = run_box(account).await;
+            connecting.set(false);
+            button.set_sensitive(true);
+            match result {
                 Ok(()) => status.set_text("Connected"),
                 Err(error) => {
                     eprintln!("failed to launch the nested compositor: {error:#}");
@@ -142,10 +260,19 @@ pub fn build_page(base_speed: Rc<Cell<f64>>) -> (GtkBox, GatherSession) {
     let start_child = Arc::clone(&child);
     let start_status = status.clone();
     let base_speed_for_start = Rc::clone(&base_speed);
+    let sensitivity_for_start = Rc::clone(&sensitivity);
     start_btn.connect_clicked(move |_| {
         let kind = pattern
             .active_id()
             .and_then(|id| PatternKind::parse(&id))
+            .unwrap_or_default();
+        let field_kind = field
+            .active_id()
+            .and_then(|id| FieldKind::parse(&id))
+            .unwrap_or_default();
+        let sprinkler_kind = sprinkler
+            .active_id()
+            .and_then(|id| SprinklerKind::parse(&id))
             .unwrap_or_default();
         let settings = GatherConfig::new(
             String::new(),
@@ -154,6 +281,9 @@ pub fn build_page(base_speed: Rc<Cell<f64>>) -> (GtkBox, GatherSession) {
             base_speed_for_start.get(),
             kind,
         )
+        .with_field(field_kind)
+        .with_sprinkler(sprinkler_kind)
+        .with_sensitivity(sensitivity_for_start.get())
         .with_hive_slot(hive_slot.value() as u32)
         .with_ocr(
             ocr_enabled.is_active(),
@@ -180,7 +310,7 @@ pub fn build_page(base_speed: Rc<Cell<f64>>) -> (GtkBox, GatherSession) {
             return;
         }
 
-        let (Some(display), Some(socket)) = (saved_display(), saved_socket()) else {
+        let (Some(display), Some(socket)) = (saved_display(account), saved_socket(account)) else {
             start_status.set_text("Connect first");
             return;
         };
@@ -199,6 +329,7 @@ pub fn build_page(base_speed: Rc<Cell<f64>>) -> (GtkBox, GatherSession) {
 
         match Command::new(executable)
             .args(config.cli_args())
+            .env("BEECRO_PARENT_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .spawn()
         {
@@ -257,7 +388,7 @@ pub fn build_page(base_speed: Rc<Cell<f64>>) -> (GtkBox, GatherSession) {
 
     page.append(&status);
     page.append(&controls);
-    page.append(&field);
+    page.append(&options);
     (page, GatherSession { child })
 }
 

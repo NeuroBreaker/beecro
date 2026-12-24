@@ -1,20 +1,21 @@
 Attribution
 ===========
 
-The movement patterns in src/core/patterns.rs (Snake, Lines, Squares,
-Diamonds, Fork) and the full-backpack respawn/travel route in
-src/core/route.rs and src/core/gather.rs (hive-to-ramp walk and Pine Tree
-Field Cannon route) are adapted from Natro Macro:
+The movement patterns in src/core/patterns.rs (Snake, CornerXSnake, Lines,
+Squares, Diamonds, Fork) and the full-backpack respawn/travel routes in
+src/core/route.rs and src/core/gather.rs (hive-to-ramp walk and the field
+routes from paths/gtf-*.ahk, including a Cannon branch where Natro Macro has
+one) are adapted from Natro Macro:
 
     https://github.com/NatroTeam/NatroMacro
     Copyright (c) NatroTeam and contributors
 
 Natro Macro is distributed under the GNU General Public License v3.0
 (GPL-3.0). The pattern definitions and route structure in this project are a
-derivative of Natro Macro's patterns/*.ahk files, paths/gtf-pinetree.ahk and
-the movement/reset helpers in submacros/natro_macro.ahk (including
-nm_gotoRamp, nm_gotoCannon, nm_Reset and nm_convert), the speed-buff
-detection templates and movement-speed formula from lib/Walk.ahk (including
-buff_characters), and the red-cannon template from
-nm_image_assets/general/redcannon.png. When redistributing this
+derivative of Natro Macro's patterns/*.ahk files, paths/gtf-*.ahk and the
+movement/reset helpers in submacros/natro_macro.ahk (including
+nm_gotoRamp, nm_gotoCannon, nm_Reset, nm_convert, nm_setSprinkler and
+nm_JumpSprinkler), the speed-buff detection templates and movement-speed
+formula from lib/Walk.ahk (including buff_characters), and the red-cannon
+template from nm_image_assets/general/redcannon.png. When redistributing this
 project or a derivative work, comply with the GPL-3.0 license terms.

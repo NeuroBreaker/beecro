@@ -29,6 +29,7 @@ pub struct Step {
 pub enum PatternKind {
     #[default]
     Snake,
+    CornerXSnake,
     Lines,
     Squares,
     Diamonds,
@@ -37,8 +38,9 @@ pub enum PatternKind {
 }
 
 impl PatternKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Snake,
+        Self::CornerXSnake,
         Self::Lines,
         Self::Squares,
         Self::Diamonds,
@@ -49,6 +51,7 @@ impl PatternKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Snake => "Snake",
+            Self::CornerXSnake => "CornerXSnake",
             Self::Lines => "Lines",
             Self::Squares => "Squares",
             Self::Diamonds => "Diamonds",
@@ -91,10 +94,10 @@ impl PatternIter {
     }
 
     fn legs(&self) -> u8 {
-        if self.kind == PatternKind::Stationary {
-            1
-        } else {
-            4
+        match self.kind {
+            PatternKind::Stationary => 1,
+            PatternKind::CornerXSnake => 24,
+            _ => 4,
         }
     }
 
@@ -126,6 +129,112 @@ impl PatternIter {
                     _ => Step {
                         keys: inward,
                         tiles: 1.0,
+                    },
+                }
+            }
+            PatternKind::CornerXSnake => {
+                // Natro's CornerXSnake: 24 fixed legs starting from a field
+                // corner, with two diagonal crossings and two `reps`-sized
+                // connectors.
+                let diagonal = 8.0 * std::f32::consts::SQRT_2;
+                let short_diagonal = 4.0 * std::f32::consts::SQRT_2;
+                let reps = self.reps as f32;
+                match self.leg {
+                    0 => Step {
+                        keys: WEST,
+                        tiles: 4.0,
+                    },
+                    1 => Step {
+                        keys: NORTH,
+                        tiles: 2.0,
+                    },
+                    2 => Step {
+                        keys: EAST,
+                        tiles: 8.0,
+                    },
+                    3 => Step {
+                        keys: NORTH,
+                        tiles: 2.0,
+                    },
+                    4 => Step {
+                        keys: WEST,
+                        tiles: 8.0,
+                    },
+                    5 => Step {
+                        keys: SOUTH_EAST,
+                        tiles: diagonal,
+                    },
+                    6 => Step {
+                        keys: WEST,
+                        tiles: 8.0,
+                    },
+                    7 => Step {
+                        keys: NORTH,
+                        tiles: 2.0,
+                    },
+                    8 => Step {
+                        keys: EAST,
+                        tiles: 8.0,
+                    },
+                    9 => Step {
+                        keys: NORTH,
+                        tiles: 16.7,
+                    },
+                    10 => Step {
+                        keys: EAST,
+                        tiles: 6.0 + reps,
+                    },
+                    11 => Step {
+                        keys: NORTH_EAST,
+                        tiles: 3.0,
+                    },
+                    12 => Step {
+                        keys: WEST,
+                        tiles: 2.0 + reps,
+                    },
+                    13 => Step {
+                        keys: SOUTH,
+                        tiles: 5.0,
+                    },
+                    14 => Step {
+                        keys: WEST,
+                        tiles: 8.0,
+                    },
+                    15 => Step {
+                        keys: SOUTH,
+                        tiles: 2.0,
+                    },
+                    16 => Step {
+                        keys: EAST,
+                        tiles: 8.0,
+                    },
+                    17 => Step {
+                        keys: SOUTH,
+                        tiles: 2.0,
+                    },
+                    18 => Step {
+                        keys: WEST,
+                        tiles: 8.0,
+                    },
+                    19 => Step {
+                        keys: SOUTH,
+                        tiles: 2.0,
+                    },
+                    20 => Step {
+                        keys: EAST,
+                        tiles: 8.0,
+                    },
+                    21 => Step {
+                        keys: SOUTH,
+                        tiles: 3.0,
+                    },
+                    22 => Step {
+                        keys: WEST,
+                        tiles: 8.0,
+                    },
+                    _ => Step {
+                        keys: NORTH_EAST,
+                        tiles: short_diagonal,
                     },
                 }
             }
@@ -264,6 +373,14 @@ impl PathRunner {
         }
     }
 
+    /// Bottom-left corner, the starting point of CornerXSnake.
+    pub fn at_bottom_left(cols: u32, rows: u32) -> Self {
+        let mut runner = Self::new(cols, rows);
+        runner.x = 0.0;
+        runner.y = runner.rows;
+        runner
+    }
+
     fn delta(keys: &[MovementKey]) -> (f32, f32) {
         let mut dx = 0.0;
         let mut dy = 0.0;
@@ -274,6 +391,12 @@ impl PathRunner {
                 MovementKey::A => dx -= 1.0,
                 MovementKey::D => dx += 1.0,
             }
+        }
+        // Step::tiles / walk_tiles measure travelled distance, so a diagonal
+        // covers tiles/sqrt(2) on each axis.
+        if dx != 0.0 && dy != 0.0 {
+            dx *= std::f32::consts::FRAC_1_SQRT_2;
+            dy *= std::f32::consts::FRAC_1_SQRT_2;
         }
         (dx, dy)
     }
@@ -326,7 +449,8 @@ impl PathRunner {
 
 #[cfg(test)]
 mod tests {
-    use super::{PathRunner, PatternIter, PatternKind};
+    use super::{PathRunner, PatternIter, PatternKind, SOUTH_EAST, Step};
+    use crate::core::navigate::MovementKey;
 
     #[test]
     fn every_pattern_stays_inside_the_field() {
@@ -340,6 +464,40 @@ mod tests {
                 assert!((0.0..=runner.rows).contains(&runner.y));
             }
         }
+    }
+
+    #[test]
+    fn corner_x_snake_starts_from_bottom_left_and_has_24_legs() {
+        let mut path = PatternIter::new(PatternKind::CornerXSnake, 6);
+        let legs: Vec<_> = (0..24).map(|_| path.next().unwrap()).collect();
+        assert_eq!(legs[0].keys, &[MovementKey::A]);
+        assert_eq!(legs[0].tiles, 4.0);
+        assert_eq!(legs[5].keys, SOUTH_EAST);
+        assert!((legs[5].tiles - 8.0 * std::f32::consts::SQRT_2).abs() < 1e-4);
+        assert_eq!(legs[10].tiles, 12.0);
+        assert_eq!(path.next().unwrap().keys, legs[0].keys);
+
+        let mut runner = PathRunner::at_bottom_left(6, 5);
+        assert_eq!((runner.x, runner.y), (0.0, 4.0));
+        for _ in 0..500 {
+            let planned = runner.plan(path.next().unwrap());
+            assert!((0.0..=runner.cols).contains(&runner.x));
+            assert!((0.0..=runner.rows).contains(&runner.y));
+            assert!(planned.tiles >= 0.0 && planned.tiles.is_finite());
+        }
+    }
+
+    #[test]
+    fn diagonal_steps_move_equally_on_both_axes() {
+        let mut runner = PathRunner::new(100, 100);
+        let planned = runner.plan(Step {
+            keys: SOUTH_EAST,
+            tiles: 2.0,
+        });
+        assert_eq!(planned.tiles, 2.0);
+        let start = (49.5, 49.5);
+        assert!((runner.x - start.0 - std::f32::consts::SQRT_2).abs() < 1e-4);
+        assert!((runner.y - start.1 - std::f32::consts::SQRT_2).abs() < 1e-4);
     }
 
     #[test]

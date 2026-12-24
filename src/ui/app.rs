@@ -4,14 +4,20 @@ use std::{
 };
 
 use gtk::{
-    Align::Fill, Application, ApplicationWindow, Box as GtkBox, Orientation::Vertical, Stack,
-    StackSwitcher, glib, prelude::*,
+    Align::Fill,
+    Application, ApplicationWindow, Box as GtkBox, ComboBoxText, Label,
+    Orientation::{Horizontal, Vertical},
+    Stack, StackSwitcher, glib,
+    prelude::*,
 };
 use gtk4 as gtk;
 
+use crate::core::config::{DEFAULT_BASE_SPEED, GatherConfig};
+use crate::core::patterns::PatternKind;
 use crate::ui::pages::{gather, settings};
 
 const APP_ID: &str = "io.github.beecro";
+const ACCOUNT_COUNT: u32 = 6;
 
 pub fn run() -> glib::ExitCode {
     let application = Application::builder().application_id(APP_ID).build();
@@ -22,35 +28,79 @@ pub fn run() -> glib::ExitCode {
 fn build_ui(app: &Application) {
     let window = ApplicationWindow::builder()
         .application(app)
-        .default_width(380)
-        .default_height(500)
+        .default_width(420)
+        .default_height(560)
         .title("Beecro - advanced macro for BSS")
         .build();
 
     let stack = Stack::builder().visible(true).build();
+    let gather_accounts = Stack::builder().visible(true).build();
+    let settings_accounts = Stack::builder().visible(true).build();
 
-    let base_speed = Rc::new(Cell::new(crate::core::config::DEFAULT_BASE_SPEED));
-    let (gather_page, gather_session) = gather::build_page(Rc::clone(&base_speed));
-    stack.add_titled(&gather_page, None, "Gather");
-    stack.add_titled(
-        &settings::build_page(Rc::clone(&base_speed)),
-        None,
-        "Settings",
-    );
+    let account = ComboBoxText::new();
+    let mut sessions = Vec::new();
+    for id in 1..=ACCOUNT_COUNT {
+        let name = id.to_string();
+        account.append(Some(&name), &format!("Account {id}"));
 
-    // The gather helper outlives Pause and Stop. Shut it down only when the
-    // application really exits, so no stale virtual devices remain in Sway.
-    let session = Rc::new(RefCell::new(Some(gather_session)));
-    app.connect_shutdown(move |_| {
-        if let Some(session) = session.borrow_mut().take() {
-            drop(session);
+        let config = Rc::new(RefCell::new(
+            GatherConfig::load_settings(id).unwrap_or_else(|| {
+                GatherConfig::new(
+                    String::new(),
+                    6,
+                    5,
+                    DEFAULT_BASE_SPEED,
+                    PatternKind::default(),
+                )
+            }),
+        ));
+        let base_speed = Rc::new(Cell::new(config.borrow().base_speed));
+        let sensitivity = Rc::new(Cell::new(config.borrow().sensitivity));
+        let (gather_page, gather_session) = gather::build_page(
+            Rc::clone(&base_speed),
+            Rc::clone(&sensitivity),
+            id,
+            Rc::clone(&config),
+        );
+        gather_accounts.add_named(&gather_page, Some(&name));
+        sessions.push(gather_session);
+        settings_accounts.add_named(
+            &settings::build_page(base_speed, sensitivity, config, id),
+            Some(&name),
+        );
+    }
+    account.set_active_id(Some("1"));
+    gather_accounts.set_visible_child_name("1");
+    settings_accounts.set_visible_child_name("1");
+
+    let gather_for_account = gather_accounts.clone();
+    let settings_for_account = settings_accounts.clone();
+    account.connect_changed(move |combo| {
+        if let Some(id) = combo.active_id() {
+            gather_for_account.set_visible_child_name(&id);
+            settings_for_account.set_visible_child_name(&id);
         }
     });
+
+    stack.add_titled(&gather_accounts, None, "Gather");
+    stack.add_titled(&settings_accounts, None, "Settings");
+
+    // Helpers outlive Pause and Stop. Shut them all down only when the
+    // application really exits, so no stale virtual devices remain in Sway.
+    let sessions = Rc::new(RefCell::new(sessions));
+    app.connect_shutdown(move |_| {
+        sessions.borrow_mut().clear();
+    });
+
+    let account_row = GtkBox::new(Horizontal, 12);
+    account_row.append(&Label::new(Some("Account")));
+    account_row.append(&account);
 
     let stack_switcher = StackSwitcher::builder().stack(&stack).build();
 
     let main_box = GtkBox::builder()
         .orientation(Vertical)
+        .spacing(8)
         .hexpand(true)
         .vexpand(true)
         .halign(Fill)
@@ -58,6 +108,7 @@ fn build_ui(app: &Application) {
         .css_name(".box")
         .build();
 
+    main_box.append(&account_row);
     main_box.append(&stack_switcher);
     main_box.append(&stack);
 

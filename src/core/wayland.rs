@@ -83,7 +83,10 @@ pub enum TapKey {
     Enter,
     E,
     Space,
+    One,
     Comma,
+    Period,
+    O,
 }
 
 /// XKB keycodes looked up from a standard US layout. The virtual keyboard
@@ -100,7 +103,10 @@ struct Keycodes {
     enter: u32,
     e: u32,
     space: u32,
+    one: u32,
     comma: u32,
+    period: u32,
+    o: u32,
 }
 
 fn standard_keymap() -> Result<(String, Keycodes)> {
@@ -126,9 +132,12 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         xkb::Keysym::Return,
         xkb::Keysym::from_char('e'),
         xkb::Keysym::space,
+        xkb::Keysym::from_char('1'),
         xkb::Keysym::comma,
+        xkb::Keysym::period,
+        xkb::Keysym::from_char('o'),
     ];
-    let mut found = [None; 10];
+    let mut found = [None; 13];
     let state = xkb::State::new(&keymap);
 
     for raw in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
@@ -151,7 +160,10 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         enter: codes.next().context("keymap has no Enter key")?,
         e: codes.next().context("keymap has no E key")?,
         space: codes.next().context("keymap has no space key")?,
+        one: codes.next().context("keymap has no 1 key")?,
         comma: codes.next().context("keymap has no comma key")?,
+        period: codes.next().context("keymap has no period key")?,
+        o: codes.next().context("keymap has no O key")?,
     };
 
     let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
@@ -169,6 +181,7 @@ pub struct InputBackend {
     keyboard: ZwpVirtualKeyboardV1,
     pointer: ZwlrVirtualPointerV1,
     keycodes: Keycodes,
+    keymap_path: std::path::PathBuf,
     started: Instant,
     held_keys: Vec<u32>,
     button_held: bool,
@@ -222,7 +235,9 @@ impl InputBackend {
             .context("virtual device creation failed")?;
 
         let (keymap_text, keycodes) = standard_keymap()?;
-        let keymap_path = Path::new(&runtime_dir()?).join("beecro").join("keymap.xkb");
+        let keymap_path = Path::new(&runtime_dir()?)
+            .join("beecro")
+            .join(format!("keymap-{}.xkb", std::process::id()));
         if let Some(parent) = keymap_path.parent() {
             std::fs::DirBuilder::new()
                 .mode(0o700)
@@ -248,6 +263,7 @@ impl InputBackend {
             keyboard,
             pointer,
             keycodes,
+            keymap_path,
             started: Instant::now(),
             held_keys: Vec::new(),
             button_held: false,
@@ -283,7 +299,10 @@ impl InputBackend {
             TapKey::Enter => self.keycodes.enter,
             TapKey::E => self.keycodes.e,
             TapKey::Space => self.keycodes.space,
+            TapKey::One => self.keycodes.one,
             TapKey::Comma => self.keycodes.comma,
+            TapKey::Period => self.keycodes.period,
+            TapKey::O => self.keycodes.o,
         };
         evdev_keycode(xkb)
     }
@@ -414,16 +433,17 @@ impl InputBackend {
     /// Hold `keys` until the character has covered `tiles`, integrating the
     /// live movement speed so Haste and other buffs change the hold time
     /// dynamically. Diagonal legs hold two keys at once.
+    /// Returns the distance still to cover, in tiles, when interrupted early.
     pub fn walk_tiles(
         &mut self,
         keys: &[u32],
         tiles: f32,
         speed: impl Fn() -> f64,
         mut interrupted: impl FnMut() -> bool,
-    ) -> Result<()> {
+    ) -> Result<f32> {
         self.release_keys()?;
         if interrupted() {
-            return Ok(());
+            return Ok(tiles.max(0.0));
         }
         for keycode in keys {
             self.keyboard.key(self.now(), *keycode, 1);
@@ -435,19 +455,20 @@ impl InputBackend {
             self.held_keys.extend_from_slice(keys);
         }
 
-        self.wait_tiles(tiles, speed, &mut interrupted)?;
+        let remaining = self.wait_tiles(tiles, speed, &mut interrupted)?;
         self.release_keys()?;
-        Ok(())
+        Ok(remaining)
     }
 
     /// Wait while the held keys carry the character for `tiles`, updating the
-    /// remaining distance from the current effective speed.
+    /// remaining distance from the current effective speed. Returns the
+    /// uncovered distance in tiles when interrupted early, otherwise zero.
     pub fn wait_tiles(
         &mut self,
         tiles: f32,
         speed: impl Fn() -> f64,
         mut interrupted: impl FnMut() -> bool,
-    ) -> Result<()> {
+    ) -> Result<f32> {
         let mut remaining = tiles.max(0.0) as f64 * 4.0;
         let mut last = Instant::now();
         while remaining > 0.0 {
@@ -468,13 +489,14 @@ impl InputBackend {
         // Keep the event queue alive; the compositor may send seat or keymap
         // events while we are injecting input.
         let _ = self.queue.dispatch_pending(&mut self.state);
-        Ok(())
+        Ok((remaining.max(0.0) / 4.0) as f32)
     }
 }
 
 impl Drop for InputBackend {
     fn drop(&mut self) {
         let _ = self.release_all();
+        let _ = std::fs::remove_file(&self.keymap_path);
     }
 }
 
@@ -494,10 +516,13 @@ mod tests {
                 codes.enter,
                 codes.e,
                 codes.space,
-                codes.comma
+                codes.one,
+                codes.comma,
             ),
-            (9, 27, 36, 26, 65, 59)
+            (9, 27, 36, 26, 65, 10, 59)
         );
+        assert_eq!(codes.period, 60);
+        assert_eq!(codes.o, 32);
         // wlroots shifts virtual key events by the XKB keycode offset.
         assert_eq!(
             (
@@ -519,5 +544,7 @@ mod tests {
             ),
             (1, 19, 28, 18, 57, 51)
         );
+        assert_eq!(evdev_keycode(codes.period), 52);
+        assert_eq!(evdev_keycode(codes.o), 24);
     }
 }

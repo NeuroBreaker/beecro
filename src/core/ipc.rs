@@ -1,12 +1,10 @@
+use anyhow::{Result, anyhow};
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
     process::Command,
 };
-use anyhow::{Result, anyhow};
 use tokio::time::Duration;
-
-pub const SWAY_SOCKETS: &str = "/tmp/sway-sockets.txt";
 
 /// Send a raw i3/Sway IPC command and read the reply.
 pub fn sway_cmd(stream: &mut UnixStream, command: &str) -> Result<()> {
@@ -28,8 +26,7 @@ pub fn sway_cmd(stream: &mut UnixStream, command: &str) -> Result<()> {
 }
 
 pub fn connect_ipc(socket: &str) -> Result<UnixStream> {
-    UnixStream::connect(socket)
-        .map_err(|error| anyhow!("failed to connect to {socket}: {error}"))
+    UnixStream::connect(socket).map_err(|error| anyhow!("failed to connect to {socket}: {error}"))
 }
 
 /// Focus the game window inside the nested compositor so virtual input lands
