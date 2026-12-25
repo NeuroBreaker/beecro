@@ -140,6 +140,7 @@ struct PlanterActions<'a> {
     idle: &'a AtomicBool,
     state: &'a mut PlanterState,
     changed: bool,
+    menu_used: bool,
 }
 
 impl<'a> PlanterActions<'a> {
@@ -327,6 +328,9 @@ impl<'a> PlanterActions<'a> {
         if is_interrupted() {
             return Ok(false);
         }
+        // Any planter trip leaves the character away from the gather field,
+        // even if the screen interaction later fails or is cancelled.
+        self.changed = true;
         let wait = extra_wait.unwrap_or(RESPAWN_WAIT).max(RESPAWN_WAIT);
         for (key, after) in [
             (TapKey::Escape, RESPAWN_KEY_GAP),
@@ -455,6 +459,7 @@ impl<'a> PlanterActions<'a> {
         if !self.open_menu(Some(MenuTab::ItemMenu))? {
             return Ok(None);
         }
+        self.menu_used = true;
         let mut panel_height = 0_usize;
         for _ in 0..40 {
             if self.interrupted() {
@@ -1877,13 +1882,14 @@ pub(crate) fn run_planter_tick(
         idle,
         state,
         changed: false,
+        menu_used: false,
     };
     match mode {
         PlanterMode::Automatic => actions.run_auto_tick()?,
         PlanterMode::Manual => actions.run_manual_tick()?,
         PlanterMode::Off => {}
     }
-    if actions.changed && !actions.interrupted() {
+    if actions.menu_used && !actions.interrupted() {
         actions.open_menu(None)?;
     }
     actions.input.release_all()?;
