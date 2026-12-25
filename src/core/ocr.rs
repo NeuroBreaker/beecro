@@ -11,7 +11,7 @@
 //! walking and log the problem without crashing.
 
 use std::{
-    io::{Read, Write},
+    io::{Cursor, Read, Write},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -618,11 +618,332 @@ fn run_with_timeout(
     Ok(stdout)
 }
 
+/// Pixel rectangle in screenshot coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SearchRegion {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl SearchRegion {
+    pub fn full(width: usize, height: usize) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+}
+
+struct Template {
+    width: usize,
+    height: usize,
+    /// Opaque template pixels as `(dx, dy, rgb)`.
+    opaque: Vec<(usize, usize, [u8; 3])>,
+}
+
+fn template_png(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "3Planters.png" => include_bytes!("../../resources/images/3Planters.PNG"),
+        "planteralready.png" => include_bytes!("../../resources/images/planteralready.PNG"),
+        "standing.png" => include_bytes!("../../resources/images/standing.png"),
+        "e_button.png" => include_bytes!("../../resources/images/e_button.png"),
+        "e_button_prompt.png" => {
+            include_bytes!("../../resources/images/general/prompt_e_button.png")
+        }
+        "yes.png" => include_bytes!("../../resources/images/general/yes.png"),
+        "no.png" => include_bytes!("../../resources/images/general/no.png"),
+        "item.png" => include_bytes!("../../resources/images/inventory/item.png"),
+        "glitter.png" => include_bytes!("../../resources/images/inventory/glitter.png"),
+        "PlasticPlanter.png" => {
+            include_bytes!("../../resources/images/inventory/PlasticPlanter.png")
+        }
+        "CandyPlanter.png" => include_bytes!("../../resources/images/inventory/CandyPlanter.png"),
+        "BlueClayPlanter.png" => {
+            include_bytes!("../../resources/images/inventory/BlueClayPlanter.png")
+        }
+        "RedClayPlanter.png" => {
+            include_bytes!("../../resources/images/inventory/RedClayPlanter.png")
+        }
+        "TackyPlanter.png" => include_bytes!("../../resources/images/inventory/TackyPlanter.png"),
+        "PesticidePlanter.png" => {
+            include_bytes!("../../resources/images/inventory/PesticidePlanter.png")
+        }
+        "HeatTreatedPlanter.png" => {
+            include_bytes!("../../resources/images/inventory/HeatTreatedPlanter.png")
+        }
+        "HydroponicPlanter.png" => {
+            include_bytes!("../../resources/images/inventory/HydroponicPlanter.png")
+        }
+        "PetalPlanter.png" => include_bytes!("../../resources/images/inventory/PetalPlanter.png"),
+        "PlanterOfPlenty.png" => {
+            include_bytes!("../../resources/images/inventory/PlanterOfPlenty.png")
+        }
+        "PaperPlanter.png" => include_bytes!("../../resources/images/inventory/PaperPlanter.png"),
+        "TicketPlanter.png" => include_bytes!("../../resources/images/inventory/TicketPlanter.png"),
+        "itemmenu.png" => include_bytes!("../../resources/images/general/itemmenu.png"),
+        "questlog.png" => include_bytes!("../../resources/images/general/questlog.png"),
+        "beemenu.png" => include_bytes!("../../resources/images/general/beemenu.png"),
+        "badgelist.png" => include_bytes!("../../resources/images/general/badgelist.png"),
+        "settingsmenu.png" => include_bytes!("../../resources/images/general/settingsmenu.png"),
+        "shopmenu.png" => include_bytes!("../../resources/images/general/shopmenu.png"),
+        _ => return None,
+    })
+}
+
+fn decode_template(name: &str) -> Result<Template> {
+    let bytes = template_png(name).ok_or_else(|| anyhow!("unknown image template: {name}"))?;
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder
+        .read_info()
+        .with_context(|| format!("could not decode template {name}"))?;
+    let mut buffer = vec![0_u8; reader.output_buffer_size()];
+    let info = reader
+        .next_frame(&mut buffer)
+        .with_context(|| format!("could not read template {name}"))?;
+    let data = &buffer[..info.buffer_size()];
+    let width = info.width as usize;
+    let height = info.height as usize;
+    let row_stride = info.line_size;
+    let mut opaque = Vec::with_capacity(width * height);
+    for y in 0..height {
+        for x in 0..width {
+            let offset = y * row_stride
+                + x * match info.color_type {
+                    png::ColorType::Grayscale => 1,
+                    png::ColorType::GrayscaleAlpha => 2,
+                    png::ColorType::Rgb => 3,
+                    png::ColorType::Rgba => 4,
+                    png::ColorType::Indexed => {
+                        return Err(anyhow!("template {name} was not expanded"));
+                    }
+                };
+            let (rgb, alpha) = match info.color_type {
+                png::ColorType::Grayscale => ([data[offset]; 3], 255),
+                png::ColorType::GrayscaleAlpha => ([data[offset]; 3], data[offset + 1]),
+                png::ColorType::Rgb => ([data[offset], data[offset + 1], data[offset + 2]], 255),
+                png::ColorType::Rgba => (
+                    [data[offset], data[offset + 1], data[offset + 2]],
+                    data[offset + 3],
+                ),
+                png::ColorType::Indexed => unreachable!(),
+            };
+            if alpha > 0 {
+                opaque.push((x, y, rgb));
+            }
+        }
+    }
+    Ok(Template {
+        width,
+        height,
+        opaque,
+    })
+}
+
+/// Natro `Gdip_ImageSearch` equivalent. Transparent template pixels are
+/// ignored; opaque pixels must all be within `tolerance` per channel.
+///
+/// Search directions implemented are the ones used by the ported planter
+/// flow: 1 top->bottom/left->right, 2 bottom->top/left->right,
+/// 5 left->right/top->bottom and 8 right->left/top->bottom.
+pub(crate) fn find_template_in_ppm(
+    ppm: &Ppm,
+    name: &str,
+    region: SearchRegion,
+    tolerance: u8,
+    direction: u8,
+) -> Result<Option<(usize, usize)>> {
+    let template = decode_template(name)?;
+    if template.opaque.is_empty() || template.width > ppm.width || template.height > ppm.height {
+        return Ok(None);
+    }
+    let region_right = (region.x + region.width).min(ppm.width);
+    let region_bottom = (region.y + region.height).min(ppm.height);
+    if region_right < region.x + template.width || region_bottom < region.y + template.height {
+        return Ok(None);
+    }
+    let max_x = region_right - template.width;
+    let max_y = region_bottom - template.height;
+    let matches_at = |x: usize, y: usize| -> bool {
+        let (_, _, anchor) = template.opaque[0];
+        let offset = (y * ppm.width + x) * 3;
+        if ppm.pixels[offset].abs_diff(anchor[0]) > tolerance
+            || ppm.pixels[offset + 1].abs_diff(anchor[1]) > tolerance
+            || ppm.pixels[offset + 2].abs_diff(anchor[2]) > tolerance
+        {
+            return false;
+        }
+        for &(dx, dy, rgb) in &template.opaque[1..] {
+            let offset = ((y + dy) * ppm.width + x + dx) * 3;
+            if ppm.pixels[offset].abs_diff(rgb[0]) > tolerance
+                || ppm.pixels[offset + 1].abs_diff(rgb[1]) > tolerance
+                || ppm.pixels[offset + 2].abs_diff(rgb[2]) > tolerance
+            {
+                return false;
+            }
+        }
+        true
+    };
+
+    match direction {
+        2 => {
+            for y in (region.y..=max_y).rev() {
+                for x in region.x..=max_x {
+                    if matches_at(x, y) {
+                        return Ok(Some((x, y)));
+                    }
+                }
+            }
+        }
+        5 => {
+            for x in region.x..=max_x {
+                for y in region.y..=max_y {
+                    if matches_at(x, y) {
+                        return Ok(Some((x, y)));
+                    }
+                }
+            }
+        }
+        8 => {
+            for x in (region.x..=max_x).rev() {
+                for y in region.y..=max_y {
+                    if matches_at(x, y) {
+                        return Ok(Some((x, y)));
+                    }
+                }
+            }
+        }
+        _ => {
+            for y in region.y..=max_y {
+                for x in region.x..=max_x {
+                    if matches_at(x, y) {
+                        return Ok(Some((x, y)));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn nectar_percent_in_ppm(ppm: &Ppm<'_>, color: [u8; 3]) -> f64 {
+    let right = 860.min(ppm.width);
+    let bottom = 150.min(ppm.height);
+    for y in 30.min(bottom)..bottom {
+        for x in 0..right {
+            let offset = (y * ppm.width + x) * 3;
+            if ppm.pixels[offset] != color[0]
+                || ppm.pixels[offset + 1] != color[1]
+                || ppm.pixels[offset + 2] != color[2]
+            {
+                continue;
+            }
+            let mut pixels = 1_usize;
+            let mut next_y = y + 1;
+            while pixels <= 38 && next_y < ppm.height {
+                let offset = (next_y * ppm.width + x) * 3;
+                if ppm.pixels[offset] == color[0]
+                    && ppm.pixels[offset + 1] == color[1]
+                    && ppm.pixels[offset + 2] == color[2]
+                {
+                    pixels += 1;
+                    next_y += 1;
+                } else {
+                    break;
+                }
+            }
+            let mut percent = ((pixels as f64 / 38.0) * 100.0).round();
+            if percent >= 100.0 {
+                percent = 99.99;
+            }
+            return percent;
+        }
+    }
+    0.0
+}
+
+/// Natro `ba_GetNectarPercent`: find the nectar's exact HUD color in the top
+/// left and count the vertical fill run (38 pixels = 100%).
+pub fn nectar_percent(display: &str, color: [u8; 3]) -> Result<f64> {
+    let screenshot = capture_screen(display)?;
+    let ppm = parse_ppm(&screenshot)?;
+    Ok(nectar_percent_in_ppm(&ppm, color))
+}
+
+fn matches_color_at(ppm: &Ppm, x: usize, y: usize, color: [u8; 3]) -> bool {
+    let offset = (y * ppm.width + x) * 3;
+    ppm.pixels[offset] == color[0]
+        && ppm.pixels[offset + 1] == color[1]
+        && ppm.pixels[offset + 2] == color[2]
+}
+
+fn vertical_run(ppm: &Ppm, x: usize, y: usize, height: usize, color: [u8; 3]) -> bool {
+    y + height <= ppm.height
+        && x < ppm.width
+        && (y..y + height).all(|row| matches_color_at(ppm, x, row, color))
+}
+
+fn planter_progress_in_ppm(ppm: &Ppm<'_>) -> Option<f64> {
+    const PROGRESS: [u8; 3] = [0x86, 0xd5, 0x70];
+    const REMAIN: [u8; 3] = [0x56, 0x78, 0x48];
+    if ppm.width == 0 || ppm.height < 8 {
+        return None;
+    }
+    let mut start = None;
+    'start: for x in 0..ppm.width {
+        for y in 0..=ppm.height - 8 {
+            if vertical_run(ppm, x, y, 8, PROGRESS) {
+                start = Some((x, y));
+                break 'start;
+            }
+        }
+    }
+    let (start_x, start_y) = start?;
+    let mut end_x = None;
+    'end: for x in (start_x..ppm.width).rev() {
+        for y in start_y..=(start_y + 1).min(ppm.height.saturating_sub(2)) {
+            if vertical_run(ppm, x, y, 2, PROGRESS) {
+                end_x = Some(x);
+                break 'end;
+            }
+        }
+    }
+    let mut bar_end_x = None;
+    'bar: for x in (start_x..ppm.width).rev() {
+        for y in start_y..=(start_y + 1).min(ppm.height.saturating_sub(8)) {
+            if vertical_run(ppm, x, y, 8, REMAIN) {
+                bar_end_x = Some(x);
+                break 'bar;
+            }
+        }
+    }
+    let (end_x, bar_end_x) = (end_x?, bar_end_x?);
+    let denominator = bar_end_x + 1 - start_x;
+    if denominator == 0 {
+        return None;
+    }
+    Some((end_x + 1 - start_x) as f64 / denominator as f64)
+}
+
+/// Natro `nm_PlanterDetection`: find the green progress start/end and the
+/// remaining dark-green bar and return the filled fraction.
+pub fn planter_progress(display: &str) -> Result<Option<f64>> {
+    let screenshot = capture_screen(display)?;
+    let ppm = parse_ppm(&screenshot)?;
+    Ok(planter_progress_in_ppm(&ppm))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        OCR_MARGIN, OCR_SCALE, Pollen, hive_prompt_visible_in_ppm, parse_pollen, parse_ppm,
-        prepare_pollen_ppm, red_cannon_template_pixel, red_cannon_visible_in_ppm,
+        OCR_MARGIN, OCR_SCALE, Pollen, SearchRegion, decode_template, find_template_in_ppm,
+        hive_prompt_visible_in_ppm, nectar_percent_in_ppm, parse_pollen, parse_ppm,
+        planter_progress_in_ppm, prepare_pollen_ppm, red_cannon_template_pixel,
+        red_cannon_visible_in_ppm,
     };
 
     #[test]
@@ -796,6 +1117,83 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn decodes_png_and_finds_template_with_transparency() {
+        let template = decode_template("yes.png").unwrap();
+        let (width, height) = (120, 60);
+        let mut image = format!("P6\n{width} {height}\n255\n").into_bytes();
+        let data_start = image.len();
+        image.extend(std::iter::repeat_n(0_u8, width * height * 3));
+        let origin_x = 33;
+        let origin_y = 17;
+        for &(dx, dy, rgb) in &template.opaque {
+            let pixel = data_start + ((origin_y + dy) * width + origin_x + dx) * 3;
+            image[pixel..pixel + 3].copy_from_slice(&rgb);
+        }
+        let ppm = parse_ppm(&image).unwrap();
+        let region = SearchRegion::full(width, height);
+        assert_eq!(
+            find_template_in_ppm(&ppm, "yes.png", region, 0, 1).unwrap(),
+            Some((origin_x, origin_y))
+        );
+        // A different opaque pixel color breaks an exact match...
+        let (dx0, dy0, _) = template.opaque[0];
+        let pixel = data_start + ((origin_y + dy0) * width + origin_x + dx0) * 3;
+        image[pixel] = if image[pixel] > 128 {
+            image[pixel] - 10
+        } else {
+            image[pixel] + 10
+        };
+        let changed = parse_ppm(&image).unwrap();
+        assert_eq!(
+            find_template_in_ppm(&changed, "yes.png", region, 0, 1).unwrap(),
+            None
+        );
+        // ...but tolerance 10 still accepts it.
+        assert_eq!(
+            find_template_in_ppm(&changed, "yes.png", region, 10, 1).unwrap(),
+            Some((origin_x, origin_y))
+        );
+    }
+
+    #[test]
+    fn detects_nectar_fill_and_planter_progress() {
+        let width = 300;
+        let height = 100;
+        let mut image = format!("P6\n{width} {height}\n255\n").into_bytes();
+        let data_start = image.len();
+        image.extend(std::iter::repeat_n(0_u8, width * height * 3));
+        let nectar = [0x7e, 0x9e, 0xb3];
+        // 19 pixels down = round(19/38*100) = 50%.
+        for y in 40..59 {
+            let pixel = data_start + (y * width + 100) * 3;
+            image[pixel..pixel + 3].copy_from_slice(&nectar);
+        }
+        let ppm = parse_ppm(&image).unwrap();
+        assert_eq!(nectar_percent_in_ppm(&ppm, nectar), 50.0);
+        assert_eq!(nectar_percent_in_ppm(&ppm, [1, 2, 3]), 0.0);
+        // Full 38-pixel run is clamped to Natro's 99.99.
+        for y in 40..78 {
+            let pixel = data_start + (y * width + 100) * 3;
+            image[pixel..pixel + 3].copy_from_slice(&nectar);
+        }
+        let ppm = parse_ppm(&image).unwrap();
+        assert_eq!(nectar_percent_in_ppm(&ppm, nectar), 99.99);
+
+        // Progress bar 10..=29 green, 30..=49 remain -> 20/40 = 0.5.
+        let progress = [0x86, 0xd5, 0x70];
+        let remain = [0x56, 0x78, 0x48];
+        for x in 10..50 {
+            let color = if x < 30 { progress } else { remain };
+            for y in 50..58 {
+                let pixel = data_start + (y * width + x) * 3;
+                image[pixel..pixel + 3].copy_from_slice(&color);
+            }
+        }
+        let ppm = parse_ppm(&image).unwrap();
+        assert_eq!(planter_progress_in_ppm(&ppm), Some(0.5));
     }
 
     #[test]

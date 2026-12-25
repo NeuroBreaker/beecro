@@ -9,6 +9,7 @@ use anyhow::{Context, Result, anyhow};
 use super::{
     env::runtime_dir,
     patterns::{PatternKind, PatternOptions, PatternSize},
+    planters::PlanterConfig,
     route::{FieldKind, MoveMethod, ReturnMethod, SprinklerKind},
 };
 
@@ -60,6 +61,8 @@ pub struct GatherConfig {
     pub ocr_interval_ms: u64,
     /// The backpack counts as full at this percentage of pollen capacity.
     pub full_percent: u32,
+    /// Natro Macro planter settings (automatic/manual planters and timer UI).
+    pub planter: PlanterConfig,
 }
 
 impl GatherConfig {
@@ -86,7 +89,13 @@ impl GatherConfig {
             ocr_enabled: true,
             ocr_interval_ms: DEFAULT_OCR_INTERVAL_MS,
             full_percent: DEFAULT_FULL_PERCENT,
+            planter: PlanterConfig::default(),
         }
+    }
+
+    pub fn with_planter(mut self, planter: PlanterConfig) -> Self {
+        self.planter = planter;
+        self
     }
 
     pub fn with_field(mut self, field: FieldKind) -> Self {
@@ -153,7 +162,7 @@ impl GatherConfig {
     /// [hive_slot] [ocr_interval_ms] [full_percent] [on|off] [field]
     /// [sprinkler] [sensitivity] [move_method] [hive_bees]
     /// [pattern_size] [pattern_reps] [facing_corner] [invert_fb] [invert_lr]
-    /// [account] [return_method]`.
+    /// [account] [return_method] [planter_settings]`.
     pub fn from_args() -> Result<Option<Self>> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let Some(position) = args.iter().position(|arg| arg == "--gather") else {
@@ -269,6 +278,10 @@ impl GatherConfig {
             }
             None => ReturnMethod::default(),
         };
+        let planter = match values.get(19) {
+            Some(raw) => PlanterConfig::decode(raw)?,
+            None => PlanterConfig::default(),
+        };
 
         Ok(Self::new(
             account,
@@ -284,7 +297,8 @@ impl GatherConfig {
         .with_return_method(return_method)
         .with_hive_bees(hive_bees)
         .with_pattern_options(pattern_options)
-        .with_ocr(ocr_enabled, ocr_interval_ms, full_percent))
+        .with_ocr(ocr_enabled, ocr_interval_ms, full_percent)
+        .with_planter(planter))
     }
 
     /// Command line arguments used to spawn a fresh helper process.
@@ -310,6 +324,7 @@ impl GatherConfig {
             switch(self.pattern_options.invert_lr).to_owned(),
             self.account.to_string(),
             self.return_method.as_str().to_owned(),
+            self.planter.encode(),
         ]
     }
 
@@ -330,7 +345,7 @@ impl GatherConfig {
     /// Settings as written to `control_path` by the GUI.
     pub fn control_line(&self) -> String {
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             self.base_speed,
             self.pattern.as_str(),
             self.hive_slot,
@@ -348,7 +363,8 @@ impl GatherConfig {
             switch(self.pattern_options.invert_fb),
             switch(self.pattern_options.invert_lr),
             self.account,
-            self.return_method.as_str()
+            self.return_method.as_str(),
+            self.planter.encode()
         )
     }
 
@@ -442,6 +458,10 @@ impl GatherConfig {
                 None => Some(default),
             }
         };
+        let planter = match values.get("planters") {
+            Some(raw) => PlanterConfig::decode(raw).ok()?,
+            None => PlanterConfig::default(),
+        };
 
         Some(
             Self::new(
@@ -477,7 +497,8 @@ impl GatherConfig {
                 ocr_enabled,
                 number("ocr_interval_ms", DEFAULT_OCR_INTERVAL_MS)?,
                 u32::try_from(number("full_percent", field_defaults.full_percent as u64)?).ok()?,
-            ),
+            )
+            .with_planter(planter),
         )
     }
 
@@ -508,6 +529,7 @@ impl GatherConfig {
                 "ocr_enabled = {}\n",
                 "ocr_interval_ms = {}\n",
                 "full_percent = {}\n",
+                "planters = \"{}\"\n",
             ),
             self.base_speed,
             self.sensitivity,
@@ -526,6 +548,7 @@ impl GatherConfig {
             self.ocr_enabled,
             self.ocr_interval_ms,
             self.full_percent,
+            self.planter.encode(),
         );
         fs::write(&temporary, text)
             .with_context(|| format!("could not write {}", temporary.display()))?;
@@ -631,6 +654,10 @@ impl GatherConfig {
             }
             None => self.return_method,
         };
+        let planter = match values.get(18) {
+            Some(raw) => PlanterConfig::decode(raw)?,
+            None => self.planter.clone(),
+        };
 
         *self = Self::new(
             account,
@@ -646,7 +673,8 @@ impl GatherConfig {
         .with_sensitivity(sensitivity)
         .with_hive_slot(hive_slot)
         .with_pattern_options(pattern_options)
-        .with_ocr(ocr_enabled, ocr_interval_ms, full_percent);
+        .with_ocr(ocr_enabled, ocr_interval_ms, full_percent)
+        .with_planter(planter);
         Ok(())
     }
 }
@@ -670,6 +698,7 @@ mod tests {
         DEFAULT_SENSITIVITY, GatherConfig,
     };
     use crate::core::patterns::{PatternKind, PatternOptions, PatternSize};
+    use crate::core::planters::{PlanterConfig, PlanterMode};
     use crate::core::route::{FieldKind, MoveMethod, ReturnMethod, SprinklerKind};
 
     fn pattern_options() -> PatternOptions {
@@ -693,7 +722,12 @@ mod tests {
             .with_sprinkler(SprinklerKind::Diamond)
             .with_sensitivity(1.5)
             .with_hive_slot(3)
-            .with_ocr(true, 2_500, 97);
+            .with_ocr(true, 2_500, 97)
+            .with_planter(PlanterConfig {
+                mode: PlanterMode::Automatic,
+                max_allowed_planters: 2,
+                ..PlanterConfig::default()
+            });
         let mut updated = GatherConfig::new(1, "wayland-1".into(), 32.2, PatternKind::Snake);
 
         updated.apply_control(&original.control_line()).unwrap();
@@ -777,7 +811,11 @@ mod tests {
             .with_sprinkler(SprinklerKind::Golden)
             .with_sensitivity(0.75)
             .with_hive_slot(2)
-            .with_ocr(false, 7_000, 95);
+            .with_ocr(false, 7_000, 95)
+            .with_planter(PlanterConfig {
+                mode: PlanterMode::Manual,
+                ..PlanterConfig::default()
+            });
         let args = original.cli_args();
         assert_eq!(args[0], "--gather");
         let parsed = GatherConfig::from_helper_values(&args[1..]).unwrap();
@@ -816,7 +854,12 @@ mod tests {
             .with_sprinkler(SprinklerKind::Supreme)
             .with_sensitivity(0.5)
             .with_hive_slot(2)
-            .with_ocr(false, 3_000, 90);
+            .with_ocr(false, 3_000, 90)
+            .with_planter(PlanterConfig {
+                mode: PlanterMode::Automatic,
+                harvest_full_grown: true,
+                ..PlanterConfig::default()
+            });
         let path = std::env::temp_dir().join(format!(
             "beecro-settings-test-{}/settings.toml",
             std::process::id()
@@ -830,6 +873,7 @@ mod tests {
         assert!(saved.contains("pattern_invert_fb = true\n"));
         assert!(saved.contains("return_method = \"Reset\"\n"));
         assert!(saved.contains("ocr_enabled = false\n"));
+        assert!(saved.contains("planters = \"2,"));
         assert_eq!(GatherConfig::load_settings_file(&path, 4), Some(original));
 
         std::fs::write(&path, "broken").unwrap();

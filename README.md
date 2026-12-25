@@ -115,10 +115,53 @@ branches as Natro; before walking back the helper undoes the field camera
 rotation, matching Natro's gather exit. After converting at the hive, the
 helper travels to the selected field again.
 
-Natro Macro's `paths/gtp-*.ahk` (hive to planter) routes are ported as route
-builders in `src/core/route.rs` in the same way, but the planter page is not
-implemented yet, so `gtp` routes are currently available to tests and future
-UI wiring rather than executed by **Start**.
+Natro Macro's `paths/gtp-*.ahk` (hive to planter) routes are executed by the
+planter workflow described below: before each planter action the helper
+respawns at the hive, follows the selected field's `gtp` route (with the
+Cannon/Walk, `HiveBees` and `MoveMethod` branches) and performs the Natro
+inventory/menu interaction there.
+
+## Planters
+
+The **Planters** page ports Natro Macro's Planter tab, trial/manual planter
+workflows and planter timer state. The mode selector has three positions:
+
+- **Off** — no planter actions are taken.
+- **Automatic (Planters+)** — when the helper reaches a pattern cycle boundary
+  it checks due timers, harvests due planters, and places available planters
+  according to the configured nectar priorities, minimum percentages,
+  allowed planters and allowed fields. The selection uses Natro's three-stage
+  algorithm: fill nectar thresholds in priority order, balance the lowest
+  nectar percentages, then place remaining planters in priority order. It
+  follows Natro's `ba_getLastField`, `ba_getNextPlanter`, automatic harvest
+  interval, harvest-full-grown, gather-field nectar sipping, only-gather-in-
+  planter-field, planter-loot, full-bag conversion and `MaxAllowedPlanters`
+  behavior (including reducing the maximum after repeated failed placements).
+- **Manual** — each of the three planter slots has up to nine configuration
+  cycles (`planter`, `field`, `Glitter`, `Timed`/`Full`). The helper plants the
+  next valid cycle, harvests at the configured interval or when full grown,
+  optionally uses Glitter at half growth, supports the manual loot/full-bag
+  conversion options, and can hold full-grown planters (`Disable Auto-Harvest`)
+  instead of harvesting them. **Gather in planter fields** rotates gathering
+  between the selected planter slots using their field defaults, as in Natro's
+  `nm_GoGather` override.
+
+After arriving at a planter field the helper searches the inventory with the
+embedded Natro item templates (`nm_InventorySearch`), drags the planter or
+Glitter to the character, confirms the placement/harvest dialog, checks the
+`3Planters` / `planteralready` / `standing` status images, and uses the same
+search-around (`nm_searchForE`), planter progress-bar detection and timer
+estimate formulas as Natro Macro. These checks expect the same 1920-wide BSS
+HUD at Display Scale 100% as the rest of the macro and require `grim`.
+
+The timer panel at the top of the page shows the remaining time/status of the
+three planter slots and provides Natro's **Ready**, **-1HR**, **+1HR** and
+**Add/Clear** actions. **Add** opens a dialog for the field, planter and
+harvest delay; state is stored per account under
+`$XDG_CONFIG_HOME/beecro/planters-<account>.state` (or
+`~/.config/beecro/planters-<account>.state`) so the timer UI and the live
+helper see the same values. The rest of Natro's separate timer submacro
+(blenders, shrines, monsters and status) is outside this planter slice.
 
 ## Sprinklers
 
@@ -206,7 +249,9 @@ Wayland session:
    the farm **Field**, **Move method**, **To hive by** and **Sprinkler**, and
    adjust **Hive bees**, **Pattern**, **Pattern size**, **Pattern reps**,
    **Facing corner**, **Invert F/B**, **Invert L/R**, **Hive slot** and the OCR
-   options. Keys follow one another without any idle delay.
+   options. On the **Planters** page choose Off/Automatic/Manual, configure
+   priorities, allowed planters/fields and manual cycles, and use the timer
+   panel as needed. Keys follow one another without any idle delay.
 3. Press **Start** to respawn, travel to the selected field and begin gathering;
    use **Pause** or **Stop** to release the input. **Pause** keeps the current
    route position, while **Stop** resets it and makes the next **Start**
@@ -220,7 +265,8 @@ The helper can also be started directly from the command line:
 beecro --gather <WAYLAND_DISPLAY> <base_speed> <pattern> \
        [hive_slot] [ocr_interval_ms] [full_percent] [on|off] [field] [sprinkler] \
        [sensitivity] [move_method] [hive_bees] [pattern_size] [pattern_reps] \
-       [facing_corner] [invert_fb] [invert_lr] [account] [return_method]
+       [facing_corner] [invert_fb] [invert_lr] [account] [return_method] \
+       [planter_settings]
 ```
 
 For example, `beecro --gather wayland-1 32.2 Snake 6 5000 100 off
@@ -239,8 +285,10 @@ sizes are `XS`, `S`, `M`, `L` and `XL`; `pattern_reps` is 1–9; the three
 pattern options are `on`/`off` switches; omitted pattern options use the
 selected field's `FieldDefault` (Sunflower defaults: size `M`, 4 reps,
 Invert L/R `on`, Invert F/B and Facing corner `off`); the optional `account`
-number (default `1`) tags every log line as `[Account <n>]`; and return methods
-are `Walk` (default) and `Reset`.
+number (default `1`) tags every log line as `[Account <n>]`; return methods
+are `Walk` (default) and `Reset`; and the final optional comma-separated
+`planter_settings` token is the encoded planter configuration written by the
+**Planters** page (omitted means planter mode Off with Natro's defaults).
 
 Log lines are written to stderr with a local timestamp, level and account
 scope, for example:
@@ -249,10 +297,11 @@ scope, for example:
 2026-12-25 01:02:03 [INFO] [Account 3] arrived at Pine Tree Field; gathering route reset
 ```
 
-Pattern legs are not clipped to a field rectangle. Screen inspection is
-limited to reading the Pollen counter, the top-left speed-buff strip and the
-cannon prompt; no automated game decisions are made beyond movement timing,
-the configured full-backpack reset and travel.
+Pattern legs are not clipped to a field rectangle. Screen inspection is used
+for the Pollen counter, speed-buff strip, cannon/hive prompts, and the
+configured planter checks (nectar bars, inventory/planter templates, dialogs,
+planter status images and the planter progress bar). Movement, full-backpack
+reset/travel and planter actions remain driven by the configured options.
 
 ## Credits and license
 

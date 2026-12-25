@@ -828,8 +828,6 @@ pub fn field_route(field: FieldKind, move_method: MoveMethod) -> Vec<TravelActio
 }
 
 /// Natro Macro `paths/gtp-*.ahk`: from the ramp to a planter in the field.
-// shortcut: gtp routes are not executed until the planter flow exists.
-#[allow(dead_code)]
 pub fn planter_route(
     field: FieldKind,
     move_method: MoveMethod,
@@ -1343,8 +1341,6 @@ pub fn planter_route(
 }
 
 /// Natro Macro `nm_gotoRamp` followed by `paths/gtp-*.ahk`.
-// shortcut: gtp routes are not executed until the planter flow exists.
-#[allow(dead_code)]
 pub fn hive_to_planter(
     field: FieldKind,
     hive_slot: u32,

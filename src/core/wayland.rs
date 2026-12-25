@@ -17,7 +17,11 @@ use anyhow::{Context, Result, anyhow};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     globals::{GlobalListContents, registry_queue_init},
-    protocol::{wl_pointer::ButtonState, wl_registry, wl_seat::WlSeat},
+    protocol::{
+        wl_pointer::{Axis, ButtonState},
+        wl_registry,
+        wl_seat::WlSeat,
+    },
 };
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
@@ -87,6 +91,8 @@ pub enum TapKey {
     Comma,
     Period,
     O,
+    PageUp,
+    PageDown,
     LShift,
 }
 
@@ -108,6 +114,8 @@ struct Keycodes {
     comma: u32,
     period: u32,
     o: u32,
+    page_up: u32,
+    page_down: u32,
     lshift: u32,
 }
 
@@ -138,9 +146,11 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         xkb::Keysym::comma,
         xkb::Keysym::period,
         xkb::Keysym::from_char('o'),
+        xkb::Keysym::Page_Up,
+        xkb::Keysym::Page_Down,
         xkb::Keysym::Shift_L,
     ];
-    let mut found = [None; 14];
+    let mut found = [None; 16];
     let state = xkb::State::new(&keymap);
 
     for raw in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
@@ -167,6 +177,8 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         comma: codes.next().context("keymap has no comma key")?,
         period: codes.next().context("keymap has no period key")?,
         o: codes.next().context("keymap has no O key")?,
+        page_up: codes.next().context("keymap has no Page Up key")?,
+        page_down: codes.next().context("keymap has no Page Down key")?,
         lshift: codes.next().context("keymap has no left Shift key")?,
     };
 
@@ -307,6 +319,8 @@ impl InputBackend {
             TapKey::Comma => self.keycodes.comma,
             TapKey::Period => self.keycodes.period,
             TapKey::O => self.keycodes.o,
+            TapKey::PageUp => self.keycodes.page_up,
+            TapKey::PageDown => self.keycodes.page_down,
             TapKey::LShift => self.keycodes.lshift,
         };
         evdev_keycode(xkb)
@@ -337,6 +351,113 @@ impl InputBackend {
                 .flush()
                 .context("could not release the left button")?;
             self.button_held = false;
+        }
+        Ok(())
+    }
+
+    /// Move the virtual pointer to an absolute screenshot coordinate.
+    pub fn move_pointer(&mut self, x: u32, y: u32, width: u32, height: u32) -> Result<()> {
+        let width = width.max(1);
+        let height = height.max(1);
+        let x = x.min(width - 1);
+        let y = y.min(height - 1);
+        let time = self.now();
+        self.pointer.motion_absolute(time, x, y, width, height);
+        self.pointer.frame();
+        self.connection
+            .flush()
+            .context("could not move the virtual pointer")
+    }
+
+    /// Click the left button at an absolute screenshot coordinate without
+    /// leaving the button held for gathering.
+    pub fn click_pointer(&mut self, x: u32, y: u32, width: u32, height: u32) -> Result<()> {
+        if self.button_held {
+            self.release_left_button()?;
+        }
+        self.move_pointer(x, y, width, height)?;
+        let time = self.now();
+        self.pointer.button(time, BTN_LEFT, ButtonState::Pressed);
+        self.pointer.frame();
+        self.connection
+            .flush()
+            .context("could not press the virtual pointer button")?;
+        std::thread::sleep(Duration::from_millis(20));
+        let time = self.now();
+        self.pointer.button(time, BTN_LEFT, ButtonState::Released);
+        self.pointer.frame();
+        self.connection
+            .flush()
+            .context("could not release the virtual pointer button")
+    }
+
+    /// Drag with the left button between two absolute screenshot coordinates.
+    pub fn drag_left(
+        &mut self,
+        from_x: u32,
+        from_y: u32,
+        to_x: u32,
+        to_y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
+        if self.button_held {
+            self.release_left_button()?;
+        }
+        let width = width.max(1);
+        let height = height.max(1);
+        let clamp_x = |value: u32| value.min(width - 1);
+        let clamp_y = |value: u32| value.min(height - 1);
+        self.move_pointer(clamp_x(from_x), clamp_y(from_y), width, height)?;
+        let time = self.now();
+        self.pointer.button(time, BTN_LEFT, ButtonState::Pressed);
+        self.pointer.frame();
+        self.connection
+            .flush()
+            .context("could not start the virtual pointer drag")?;
+        std::thread::sleep(Duration::from_millis(20));
+        for step in 1..=5_u32 {
+            let x = clamp_x(from_x + (to_x.saturating_sub(from_x) * step) / 5);
+            let y = clamp_y(from_y + (to_y.saturating_sub(from_y) * step) / 5);
+            let time = self.now();
+            self.pointer.motion_absolute(time, x, y, width, height);
+            self.pointer.frame();
+            self.connection
+                .flush()
+                .context("could not move the virtual pointer during a drag")?;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let time = self.now();
+        self.pointer.button(time, BTN_LEFT, ButtonState::Released);
+        self.pointer.frame();
+        self.connection
+            .flush()
+            .context("could not finish the virtual pointer drag")
+    }
+
+    /// Scroll the mouse wheel at an absolute screenshot coordinate. Positive
+    /// steps scroll down, negative steps scroll up.
+    pub fn scroll_pointer(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        steps: i32,
+    ) -> Result<()> {
+        if steps == 0 {
+            return Ok(());
+        }
+        self.move_pointer(x, y, width, height)?;
+        let direction = if steps > 0 { 1.0 } else { -1.0 };
+        for _ in 0..steps.unsigned_abs() {
+            let time = self.now();
+            self.pointer
+                .axis(time, Axis::VerticalScroll, 10.0 * direction);
+            self.pointer.frame();
+            self.connection
+                .flush()
+                .context("could not scroll the virtual pointer")?;
         }
         Ok(())
     }
@@ -528,6 +649,8 @@ mod tests {
         );
         assert_eq!(codes.period, 60);
         assert_eq!(codes.o, 32);
+        assert_eq!(codes.page_up, 112);
+        assert_eq!(codes.page_down, 117);
         assert_eq!(codes.lshift, 50);
         // wlroots shifts virtual key events by the XKB keycode offset.
         assert_eq!(
@@ -552,6 +675,8 @@ mod tests {
         );
         assert_eq!(evdev_keycode(codes.period), 52);
         assert_eq!(evdev_keycode(codes.o), 24);
+        assert_eq!(evdev_keycode(codes.page_up), 104);
+        assert_eq!(evdev_keycode(codes.page_down), 109);
         assert_eq!(evdev_keycode(codes.lshift), 42);
     }
 }

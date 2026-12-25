@@ -8,5 +8,7 @@ pub mod logging;
 pub mod navigate;
 pub mod ocr;
 pub mod patterns;
+pub mod planter_actions;
+pub mod planters;
 pub mod route;
 pub mod wayland;

@@ -247,6 +247,7 @@ pub fn build_page(
         let return_method = return_method.clone();
         let sprinkler = sprinkler.clone();
         Rc::new(move || {
+            let planter = config.borrow().planter.clone();
             let settings = GatherConfig::new(
                 account,
                 String::new(),
@@ -297,7 +298,8 @@ pub fn build_page(
                 ocr_enabled.is_active(),
                 ocr_interval.value() as u64,
                 full_percent.value() as u32,
-            );
+            )
+            .with_planter(planter);
             *config.borrow_mut() = settings.clone();
             if let Err(error) = settings.save_settings(account) {
                 log_error!(account, "failed to save settings: {error:#}");
@@ -426,7 +428,9 @@ pub fn build_page(
             .active_id()
             .and_then(|id| SprinklerKind::parse(&id))
             .unwrap_or_default();
+        let planter = config.borrow().planter.clone();
         let settings = GatherConfig::new(account, String::new(), base_speed_for_start.get(), kind)
+            .with_planter(planter)
             .with_pattern_options(PatternOptions {
                 size: pattern_size
                     .active_id()

@@ -22,5 +22,18 @@ nm_LocateSprinkler), the hive-prompt templates from convert/bitmaps.ahk, the
 speed-buff detection templates and movement-speed
 formula from lib/Walk.ahk (including buff_characters), the satellite/saturator
 template from nm_image_assets/fdc/bitmaps.ahk, and the red-cannon template from
-nm_image_assets/general/redcannon.png. When redistributing this project or a
-derivative work, comply with the GPL-3.0 license terms.
+nm_image_assets/general/redcannon.png.
+
+The planter workflow in src/core/planters.rs and
+src/core/planter_actions.rs is adapted from Natro Macro's Planter tab,
+`ba_planter`, `ba_GetNectarPercent`, `ba_getLastField`, `ba_getNextPlanter`,
+`ba_placePlanter`, `ba_harvestPlanter`, `ba_SavePlacedPlanter`,
+`mp_Planter`, `mp_PlantPlanter`, `mp_UseGlitter`, `mp_HarvestPlanter`,
+`nm_PlanterDetection`, `nm_PlanterTimeUpdate`, `nm_searchForE`, the planter
+timer submacro, lib/nm_OpenMenu.ahk, lib/nm_InventorySearch.ahk and the planter
+image-search calls in submacros/natro_macro.ahk. The embedded planter/menu/
+inventory templates under resources/images are copied from Natro Macro's
+nm_image_assets (3Planters.PNG, planteralready.PNG, standing.png, e_button.png,
+general/{yes,no,e_button,itemmenu,questlog,beemenu,badgelist,settingsmenu,
+shopmenu}.png and inventory/{glitter,item,<Planter>}.png). When redistributing
+this project or a derivative work, comply with the GPL-3.0 license terms.

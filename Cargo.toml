@@ -13,3 +13,4 @@ xkbcommon = "0.9.0"
 wayland-protocols-misc = { version = "0.3.11", features = ["client"] }
 signal-hook = "0.3"
 libc = "0.2"
+png = "0.17"

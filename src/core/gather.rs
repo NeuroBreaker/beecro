@@ -18,15 +18,17 @@ use super::buffs::SpeedMonitor;
 use super::config::GatherConfig;
 use super::navigate::MovementKey;
 use super::ocr::{self, Pollen};
-use super::patterns::{PatternIter, PatternKind, Step};
-use super::route::{self, ReturnMethod, TravelAction};
+use super::patterns::{PatternIter, PatternKind, PatternOptions, Step};
+use super::planter_actions::{PlanterTick, run_planter_tick};
+use super::planters::{PlanterMode, PlanterState};
+use super::route::{self, FieldKind, ReturnMethod, TravelAction};
 use super::wayland::{InputBackend, TapKey};
 use crate::{log_info, log_warn};
 
-const RESPAWN_KEY_HOLD: Duration = Duration::from_millis(50);
-const RESPAWN_KEY_GAP: Duration = Duration::from_millis(300);
-const RESPAWN_WAIT: Duration = Duration::from_millis(5_000);
-const ROTATE_KEY_GAP: Duration = Duration::from_millis(20);
+pub(crate) const RESPAWN_KEY_HOLD: Duration = Duration::from_millis(50);
+pub(crate) const RESPAWN_KEY_GAP: Duration = Duration::from_millis(300);
+pub(crate) const RESPAWN_WAIT: Duration = Duration::from_millis(5_000);
+pub(crate) const ROTATE_KEY_GAP: Duration = Duration::from_millis(20);
 const CONVERT_KEY_HOLD: Duration = Duration::from_millis(100);
 const SPRINKLER_JUMP_DELAY: Duration = Duration::from_millis(200);
 const SPRINKLER_KEY_HOLD: Duration = Duration::from_millis(20);
@@ -128,6 +130,12 @@ pub fn run(config: GatherConfig) -> Result<()> {
     let mut pattern_iter = PatternIter::with_options(config.pattern, config.pattern_options);
     let mut ocr_armed = true;
     let mut resume_step: Option<Step> = None;
+    let mut planter_state = PlanterState::load(config.account);
+    let mut user_gather = UserGatherSettings::from_config(&config);
+    if apply_manual_gather_override(&mut config, &mut planter_state, &user_gather, true) {
+        pattern_iter = PatternIter::with_options(config.pattern, config.pattern_options);
+        ocr.configure(&config);
+    }
     // Both a fresh Start and Start after Stop respawn and travel to the
     // selected field before running the pattern.
     let mut pending_transition = Some(TransitionKind::StartAtField);
@@ -148,14 +156,37 @@ pub fn run(config: GatherConfig) -> Result<()> {
             let previous_field = config.field;
             let previous_pattern = config.pattern;
             let previous_pattern_options = config.pattern_options;
+            let previous_full_percent = config.full_percent;
+            let previous_user = user_gather.clone();
             let rebuild = apply_control_file(&control_path, &mut config, reset_requested);
-            if reset_requested
-                || config.field != previous_field
-                || config.pattern != previous_pattern
-                || config.pattern_options != previous_pattern_options
-            {
+            user_gather = UserGatherSettings::from_config(&config);
+            let user_route_changed = user_gather.field != previous_user.field
+                || user_gather.pattern != previous_user.pattern
+                || user_gather.pattern_options != previous_user.pattern_options
+                || user_gather.full_percent != previous_user.full_percent;
+            if reset_requested || user_route_changed {
                 pending_transition = Some(TransitionKind::StartAtField);
                 ocr_armed = true;
+                let _ = apply_manual_gather_override(
+                    &mut config,
+                    &mut planter_state,
+                    &user_gather,
+                    true,
+                );
+            } else if pending_transition.is_none() {
+                // Pause/Resume keeps the effective (possibly manual-planter
+                // overridden) field and pattern from the paused cycle.
+                config.field = previous_field;
+                config.pattern = previous_pattern;
+                config.pattern_options = previous_pattern_options;
+                config.full_percent = previous_full_percent;
+            } else {
+                let _ = apply_manual_gather_override(
+                    &mut config,
+                    &mut planter_state,
+                    &user_gather,
+                    true,
+                );
             }
             if rebuild {
                 announce(&config);
@@ -185,6 +216,32 @@ pub fn run(config: GatherConfig) -> Result<()> {
                     pending_transition = None;
                     reset_gather_route(&config, &mut pattern_iter);
                     resume_step = None;
+                    match run_planter_boundary(
+                        &mut input,
+                        &mut ocr,
+                        &mut ocr_armed,
+                        &mut config,
+                        &speed,
+                        &stop,
+                        &idle,
+                        &mut planter_state,
+                        &user_gather,
+                        &mut pattern_iter,
+                        false,
+                    )? {
+                        PlanterBoundary::Transition => {
+                            pending_transition = Some(TransitionKind::StartAtField);
+                            continue;
+                        }
+                        PlanterBoundary::Interrupted => {
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            pending_transition = Some(TransitionKind::StartAtField);
+                            continue;
+                        }
+                        PlanterBoundary::Continue => {}
+                    }
                     if config.ocr_enabled {
                         ocr.activate();
                     }
@@ -257,8 +314,31 @@ pub fn run(config: GatherConfig) -> Result<()> {
             if !remaining_wait.is_zero() {
                 step.wait = Some(remaining_wait);
                 resume_step = Some(step);
-            } else {
-                pattern_iter.take_cycle_finished();
+            } else if pattern_iter.take_cycle_finished() {
+                match run_planter_boundary(
+                    &mut input,
+                    &mut ocr,
+                    &mut ocr_armed,
+                    &mut config,
+                    &speed,
+                    &stop,
+                    &idle,
+                    &mut planter_state,
+                    &user_gather,
+                    &mut pattern_iter,
+                    true,
+                )? {
+                    PlanterBoundary::Transition => {
+                        pending_transition = Some(TransitionKind::StartAtField);
+                    }
+                    PlanterBoundary::Interrupted => {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        pending_transition = Some(TransitionKind::StartAtField);
+                    }
+                    PlanterBoundary::Continue => {}
+                }
             }
             continue;
         }
@@ -295,8 +375,40 @@ pub fn run(config: GatherConfig) -> Result<()> {
         if remaining > 0.0 {
             step.tiles = remaining;
             resume_step = Some(step);
-        } else if pattern_iter.take_cycle_finished() && config.pattern != PatternKind::Stationary {
-            drift_compensate(&mut input, &config, &stop, &idle)?;
+        } else if pattern_iter.take_cycle_finished() {
+            if config.pattern != PatternKind::Stationary {
+                drift_compensate(&mut input, &config, &stop, &idle)?;
+            }
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if idle.load(Ordering::Relaxed) {
+                continue;
+            }
+            match run_planter_boundary(
+                &mut input,
+                &mut ocr,
+                &mut ocr_armed,
+                &mut config,
+                &speed,
+                &stop,
+                &idle,
+                &mut planter_state,
+                &user_gather,
+                &mut pattern_iter,
+                true,
+            )? {
+                PlanterBoundary::Transition => {
+                    pending_transition = Some(TransitionKind::StartAtField);
+                }
+                PlanterBoundary::Interrupted => {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    pending_transition = Some(TransitionKind::StartAtField);
+                }
+                PlanterBoundary::Continue => {}
+            }
         }
     }
 
@@ -319,6 +431,146 @@ fn announce(config: &GatherConfig) {
         config.pattern.label(),
         config.base_speed
     );
+}
+
+#[derive(Clone)]
+struct UserGatherSettings {
+    field: FieldKind,
+    pattern: PatternKind,
+    pattern_options: PatternOptions,
+    full_percent: u32,
+}
+
+impl UserGatherSettings {
+    fn from_config(config: &GatherConfig) -> Self {
+        Self {
+            field: config.field,
+            pattern: config.pattern,
+            pattern_options: config.pattern_options,
+            full_percent: config.full_percent,
+        }
+    }
+}
+
+enum PlanterBoundary {
+    Continue,
+    Transition,
+    Interrupted,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_planter_boundary(
+    input: &mut InputBackend,
+    ocr: &mut OcrMonitor,
+    ocr_armed: &mut bool,
+    config: &mut GatherConfig,
+    speed: &SpeedMonitor,
+    stop: &AtomicBool,
+    idle: &AtomicBool,
+    planter_state: &mut PlanterState,
+    user_gather: &UserGatherSettings,
+    pattern_iter: &mut PatternIter,
+    new_gather_cycle: bool,
+) -> Result<PlanterBoundary> {
+    if config.planter.mode == PlanterMode::Off {
+        return Ok(PlanterBoundary::Continue);
+    }
+    let PlanterTick {
+        changed,
+        interrupted,
+    } = match run_planter_tick(
+        input,
+        ocr,
+        ocr_armed,
+        config,
+        speed,
+        stop,
+        idle,
+        planter_state,
+    ) {
+        Ok(tick) => tick,
+        Err(error) => {
+            log_warn!(config.account, "planter action failed: {error:#}");
+            config.planter.mode = PlanterMode::Off;
+            input.release_all()?;
+            return Ok(PlanterBoundary::Interrupted);
+        }
+    };
+    if interrupted {
+        return Ok(PlanterBoundary::Interrupted);
+    }
+    let override_changed = if changed || new_gather_cycle {
+        apply_manual_gather_override(config, planter_state, user_gather, true)
+    } else {
+        false
+    };
+    if changed || override_changed {
+        reset_gather_route(config, pattern_iter);
+        ocr.configure(config);
+        return Ok(PlanterBoundary::Transition);
+    }
+    Ok(PlanterBoundary::Continue)
+}
+
+fn manual_gather_target(config: &GatherConfig, state: &PlanterState) -> Option<(usize, FieldKind)> {
+    if config.planter.mode != PlanterMode::Manual || !config.planter.manual.gather_all {
+        return None;
+    }
+    let eligible = [
+        config.planter.manual.gather[0] && state.slots[0].field.is_some() && !state.slots[0].hold,
+        config.planter.manual.gather[1] && state.slots[1].field.is_some() && !state.slots[1].hold,
+        config.planter.manual.gather[2] && state.slots[2].field.is_some() && !state.slots[2].hold,
+    ];
+    if !eligible.iter().any(|value| *value) {
+        return None;
+    }
+    let last = state.last_planter_gather_slot.clamp(1, 3) as usize;
+    for step in 1..=3 {
+        let slot = (last - 1 + step) % 3;
+        if eligible[slot] {
+            return state.slots[slot].field.map(|field| (slot, field));
+        }
+    }
+    None
+}
+
+fn apply_manual_gather_override(
+    config: &mut GatherConfig,
+    state: &mut PlanterState,
+    user: &UserGatherSettings,
+    advance: bool,
+) -> bool {
+    let mut field = user.field;
+    let mut pattern = user.pattern;
+    let mut pattern_options = user.pattern_options;
+    let mut full_percent = user.full_percent;
+    if let Some((slot, target_field)) = manual_gather_target(config, state) {
+        if advance {
+            state.last_planter_gather_slot = (slot + 1) as u32;
+            if let Err(error) = state.save(config.account) {
+                log_warn!(
+                    config.account,
+                    "could not save manual planter gather slot: {error:#}"
+                );
+            }
+        }
+        let defaults = target_field.defaults();
+        field = target_field;
+        pattern = defaults.pattern;
+        pattern_options = defaults.pattern_options;
+        full_percent = defaults.full_percent;
+    }
+    let changed = config.field != field
+        || config.pattern != pattern
+        || config.pattern_options != pattern_options
+        || config.full_percent != full_percent;
+    if changed {
+        config.field = field;
+        config.pattern = pattern;
+        config.pattern_options = pattern_options;
+        config.full_percent = full_percent;
+    }
+    changed
 }
 
 fn next_step(resume_step: &mut Option<Step>, pattern_iter: &mut PatternIter) -> Step {
@@ -380,7 +632,7 @@ enum TransitionResult {
     Interrupted,
 }
 
-fn wait_interrupted(duration: Duration, interrupted: &impl Fn() -> bool) -> bool {
+pub(crate) fn wait_interrupted(duration: Duration, interrupted: &impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + duration;
     loop {
         if interrupted() {
@@ -535,7 +787,7 @@ fn drift_compensate(
     Ok(())
 }
 
-fn zoom_out_camera(
+pub(crate) fn zoom_out_camera(
     input: &mut InputBackend,
     times: u8,
     interrupted: &impl Fn() -> bool,
@@ -554,7 +806,7 @@ fn zoom_out_camera(
 /// Natro Macro `nm_findHiveSlot`: after a walk-back path, hold Left until the
 /// player's own hive prompt (`Make Honey` / `Collect Pollen`) is visible, then
 /// retry with small Right corrections if the prompt was overrun.
-fn find_hive_slot(
+pub(crate) fn find_hive_slot(
     input: &mut InputBackend,
     config: &GatherConfig,
     speed: &SpeedMonitor,
@@ -784,25 +1036,49 @@ fn run_transition(
             config.base_speed,
         )
     };
+    if !execute_actions(input, ocr, ocr_armed, config, speed, actions, &interrupted)? {
+        return Ok(TransitionResult::Interrupted);
+    }
+
+    if interrupted() {
+        return Ok(TransitionResult::Interrupted);
+    }
+    Ok(TransitionResult::Completed)
+}
+
+/// Execute Natro travel actions synchronously while polling Pause/Stop.
+///
+/// Returns `false` when interrupted before all actions finished. Planter
+/// travel reuses this same executor so goto-planter paths share the cannon,
+/// walk, sprinkler, and rotation handling with field routes.
+pub(crate) fn execute_actions(
+    input: &mut InputBackend,
+    ocr: &mut OcrMonitor,
+    ocr_armed: &mut bool,
+    config: &GatherConfig,
+    speed: &SpeedMonitor,
+    actions: Vec<TravelAction>,
+    interrupted: &impl Fn() -> bool,
+) -> Result<bool> {
     for action in actions {
         if interrupted() {
-            return Ok(TransitionResult::Interrupted);
+            return Ok(false);
         }
         match action {
             TravelAction::Walk { keys, tiles } => {
                 let keycodes = input.keycodes(keys);
-                input.walk_tiles(&keycodes, tiles, || speed.speed(), &interrupted)?;
+                input.walk_tiles(&keycodes, tiles, || speed.speed(), interrupted)?;
             }
             TravelAction::Advance { tiles } => {
-                input.wait_tiles(tiles, || speed.speed(), &interrupted)?;
+                input.wait_tiles(tiles, || speed.speed(), interrupted)?;
             }
             TravelAction::Move { keys, millis } => {
                 let keycodes = input.keycodes(keys);
                 input.press_keys(&keycodes)?;
-                let was_interrupted = wait_interrupted(Duration::from_millis(millis), &interrupted);
+                let was_interrupted = wait_interrupted(Duration::from_millis(millis), interrupted);
                 input.release_some(&keycodes)?;
                 if was_interrupted {
-                    return Ok(TransitionResult::Interrupted);
+                    return Ok(false);
                 }
             }
             TravelAction::Hold { keys } => {
@@ -814,8 +1090,8 @@ fn run_transition(
                 input.release_some(&keycodes)?;
             }
             TravelAction::Wait { millis } => {
-                if wait_interrupted(Duration::from_millis(millis), &interrupted) {
-                    return Ok(TransitionResult::Interrupted);
+                if wait_interrupted(Duration::from_millis(millis), interrupted) {
+                    return Ok(false);
                 }
             }
             TravelAction::Tap {
@@ -830,57 +1106,56 @@ fn run_transition(
                 };
                 for _ in 0..times {
                     if !input.tap_key(key, Duration::from_millis(hold_ms), interrupted)? {
-                        return Ok(TransitionResult::Interrupted);
+                        return Ok(false);
                     }
-                    if wait_interrupted(ROTATE_KEY_GAP, &interrupted) {
-                        return Ok(TransitionResult::Interrupted);
+                    if wait_interrupted(ROTATE_KEY_GAP, interrupted) {
+                        return Ok(false);
                     }
                 }
             }
             TravelAction::ConvertPollen => {
                 if !input.tap_key(TapKey::E, CONVERT_KEY_HOLD, interrupted)? {
-                    return Ok(TransitionResult::Interrupted);
+                    return Ok(false);
                 }
-                if wait_for_conversion(ocr, config, ocr_armed, &interrupted) {
-                    return Ok(TransitionResult::Interrupted);
+                if wait_for_conversion(ocr, config, ocr_armed, interrupted) {
+                    return Ok(false);
                 }
             }
             TravelAction::GoToCannon => {
-                if !run_to_cannon(input, config, speed, &interrupted)? {
+                if !run_to_cannon(input, config, speed, interrupted)? {
                     input.release_all()?;
-                    return Ok(TransitionResult::Interrupted);
+                    return Ok(false);
                 }
             }
             TravelAction::FindHiveSlot => {
-                if !find_hive_slot(input, config, speed, &interrupted)? {
-                    return Ok(TransitionResult::Interrupted);
+                if !find_hive_slot(input, config, speed, interrupted)? {
+                    return Ok(false);
                 }
             }
             TravelAction::JumpSprinkler => {
                 let space = input.tap_keycode(TapKey::Space);
                 let one = input.tap_keycode(TapKey::One);
                 input.press_keys(&[space])?;
-                if wait_interrupted(SPRINKLER_JUMP_DELAY, &interrupted) {
+                if wait_interrupted(SPRINKLER_JUMP_DELAY, interrupted) {
                     input.release_some(&[space])?;
-                    return Ok(TransitionResult::Interrupted);
+                    return Ok(false);
                 }
                 input.press_keys(&[one])?;
-                if wait_interrupted(SPRINKLER_KEY_HOLD, &interrupted) {
+                if wait_interrupted(SPRINKLER_KEY_HOLD, interrupted) {
                     input.release_some(&[one, space])?;
-                    return Ok(TransitionResult::Interrupted);
+                    return Ok(false);
                 }
                 input.release_some(&[one, space])?;
-                if wait_interrupted(SPRINKLER_REST, &interrupted) {
-                    return Ok(TransitionResult::Interrupted);
+                if wait_interrupted(SPRINKLER_REST, interrupted) {
+                    return Ok(false);
                 }
             }
         }
     }
-
     if interrupted() {
-        return Ok(TransitionResult::Interrupted);
+        return Ok(false);
     }
-    Ok(TransitionResult::Completed)
+    Ok(true)
 }
 
 /// Wait until OCR sees the backpack nearly empty after the interact key
@@ -997,7 +1272,7 @@ enum OcrEvent {
 /// between path legs and inside `InputBackend::walk`, so a full backpack is
 /// noticed even during a long held leg. An epoch counter discards results
 /// that were captured before Pause/Stop or before a transition.
-struct OcrMonitor {
+pub(crate) struct OcrMonitor {
     account: u32,
     active: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
@@ -1080,7 +1355,7 @@ impl OcrMonitor {
         self.active.store(true, Ordering::Relaxed);
     }
 
-    fn deactivate(&mut self) {
+    pub(crate) fn deactivate(&mut self) {
         if !self.active.swap(false, Ordering::Relaxed) {
             return;
         }
