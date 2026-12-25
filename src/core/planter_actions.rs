@@ -1056,7 +1056,7 @@ impl<'a> PlanterActions<'a> {
             }
             for priority_slot in 0..5 {
                 let Some(nectar) = self.config.planter.priorities[priority_slot] else {
-                    continue;
+                    break;
                 };
                 let estimated = self.state.estimated_percent(nectar);
                 let nectar_percent =
