@@ -87,8 +87,6 @@ pub enum TapKey {
     Comma,
     Period,
     O,
-    // shortcut: only the Pine Tree walk-back route sends Shift; remove the allow when wf runs.
-    #[allow(dead_code)]
     LShift,
 }
 

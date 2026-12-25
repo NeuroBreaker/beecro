@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 gtk4 = { version = "0.11.5" }
-tokio = { version = "1.54.2", features = [ "macros", "rt-multi-thread", "process", "sync", "time" ] }
+tokio = { version = "1.54.2", features = [ "macros", "rt-multi-thread", "sync", "time" ] }
 wayland-client = { version = "0.31.15" }
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 anyhow = "1.0.105"

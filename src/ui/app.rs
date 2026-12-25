@@ -104,7 +104,6 @@ fn build_ui(app: &Application) {
         .vexpand(true)
         .halign(Fill)
         .valign(Fill)
-        .css_name(".box")
         .build();
 
     main_box.append(&account_row);

@@ -161,7 +161,9 @@ When the backpack reaches the threshold, the helper:
    to respawn at the character's hive. With **Walk**, it undoes the field
    camera rotation, follows the selected field's Natro `wf` route on foot and
    then finds the player's own hive by Natro's `nm_findHiveSlot` scan (holds
-   left until the `Make Honey` / `Collect Pollen` prompt is visible);
+   left until the `Make Honey` / `Collect Pollen` prompt is visible; if the
+   prompt cannot be confirmed, the helper restarts from respawn) and restores
+   the standard camera direction before traveling;
 3. presses `E` at the hive to convert the full backpack into honey. With OCR
    enabled it then waits for the Pollen counter to drop to nearly empty
    (checking at least once per second, bounded to 120 s so a missing reading

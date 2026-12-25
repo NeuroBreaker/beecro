@@ -335,7 +335,6 @@ pub fn build_page(
         let facing_corner = facing_corner.clone();
         let invert_fb = invert_fb.clone();
         let invert_lr = invert_lr.clone();
-        let return_method = return_method.clone();
         let full_percent = full_percent.clone();
         Rc::new(move |field| {
             let defaults = field.defaults();
@@ -345,7 +344,6 @@ pub fn build_page(
             facing_corner.set_active(defaults.pattern_options.facing_corner);
             invert_fb.set_active(defaults.pattern_options.invert_fb);
             invert_lr.set_active(defaults.pattern_options.invert_lr);
-            return_method.set_active_id(Some(ReturnMethod::default().as_str()));
             full_percent.set_value(defaults.full_percent as f64);
         })
     };

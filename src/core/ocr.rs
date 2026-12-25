@@ -332,6 +332,9 @@ const RED_CANNON_WIDTH: usize = 27;
 const RED_CANNON_HEIGHT: usize = 12;
 const PROMPT_COLOR: [u8; 3] = [247, 255, 249];
 const RED_CANNON_TOLERANCE: u8 = 2;
+/// Top-centre banner region shared by the cannon and hive prompts, centered
+/// for the same 1920-wide BSS HUD as the Pollen and buff crops.
+const PROMPT_REGION: &str = "760,0 400x140";
 
 /// Natro Macro `makehoney.png` / `collectpollen.png`: white pixels of the
 /// top-centre hive prompt, bit `x` set for each required pixel in a row.
@@ -404,9 +407,9 @@ fn red_cannon_visible_in_ppm(ppm: &Ppm) -> bool {
     false
 }
 
-/// Capture the current game screen and check for the cannon prompt.
+/// Capture the top-centre banner and check for the cannon prompt.
 pub fn red_cannon_visible(display: &str) -> Result<bool> {
-    let screenshot = capture_screen(display)?;
+    let screenshot = capture_region(display, PROMPT_REGION)?;
     let ppm = parse_ppm(&screenshot)?;
     Ok(red_cannon_visible_in_ppm(&ppm))
 }
@@ -451,9 +454,9 @@ fn hive_prompt_visible_in_ppm(ppm: &Ppm) -> bool {
         || prompt_template_visible_in_ppm(ppm, COLLECT_POLLEN_WIDTH, 17, &COLLECT_POLLEN_ROWS)
 }
 
-/// Capture the current game screen and check for the hive prompt.
+/// Capture the top-centre banner and check for the hive prompt.
 pub fn hive_prompt_visible(display: &str) -> Result<bool> {
-    let screenshot = capture_screen(display)?;
+    let screenshot = capture_region(display, PROMPT_REGION)?;
     let ppm = parse_ppm(&screenshot)?;
     Ok(hive_prompt_visible_in_ppm(&ppm))
 }
@@ -488,10 +491,20 @@ pub fn capture_pollen(display: &str) -> Result<Pollen> {
 }
 
 pub(crate) fn capture_screen(display: &str) -> Result<Vec<u8>> {
+    capture_grim(display, None)
+}
+
+fn capture_region(display: &str, geometry: &str) -> Result<Vec<u8>> {
+    capture_grim(display, Some(geometry))
+}
+
+fn capture_grim(display: &str, geometry: Option<&str>) -> Result<Vec<u8>> {
     let mut command = Command::new("grim");
-    command
-        .args(["-t", "ppm", "-"])
-        .env("WAYLAND_DISPLAY", display);
+    command.args(["-t", "ppm"]);
+    if let Some(geometry) = geometry {
+        command.args(["-g", geometry]);
+    }
+    command.arg("-").env("WAYLAND_DISPLAY", display);
     let output = run_with_timeout(command, None, GRIM_TIMEOUT)
         .context("could not capture the screen with grim")?;
     Ok(output)

@@ -585,9 +585,9 @@ fn find_hive_slot(
     if !found {
         log_warn!(
             config.account,
-            "hive prompt was not found after walking back; continuing from here"
+            "hive prompt was not found after walking back; restarting from respawn"
         );
-        return Ok(true);
+        return Ok(false);
     }
 
     let right = input.keycodes(&[MovementKey::D]);
@@ -595,22 +595,21 @@ fn find_hive_slot(
         if interrupted() {
             return Ok(false);
         }
-        if attempt == 10 {
-            break;
-        }
         if wait_interrupted(Duration::from_millis(500), interrupted) {
             return Ok(false);
         }
         if prompt_visible() {
             return Ok(true);
         }
-        input.walk_tiles(&right, 1.5, || speed.speed(), interrupted)?;
+        if attempt < 10 {
+            input.walk_tiles(&right, 1.5, || speed.speed(), interrupted)?;
+        }
     }
     log_warn!(
         config.account,
-        "hive prompt was not confirmed after walking back"
+        "hive prompt was not confirmed after walking back; restarting from respawn"
     );
-    Ok(true)
+    Ok(false)
 }
 
 /// Natro Macro `nm_gotoCannon`: jump up the ramp, slide right, hold Right
@@ -728,6 +727,10 @@ fn run_to_cannon(
     ))
 }
 
+fn uses_walk_return(kind: TransitionKind, return_method: ReturnMethod) -> bool {
+    kind == TransitionKind::BackpackFull && return_method == ReturnMethod::Walk
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_transition(
     input: &mut InputBackend,
@@ -745,43 +748,42 @@ fn run_transition(
         return Ok(TransitionResult::Interrupted);
     }
 
-    let actions =
-        if kind == TransitionKind::BackpackFull && config.return_method == ReturnMethod::Walk {
-            route::walk_return_to_field(
-                config.field,
-                config.hive_slot,
-                config.hive_bees,
-                config.sprinkler,
-                config.move_method,
-                config.base_speed,
-            )
-        } else {
-            for (key, after) in [
-                (TapKey::Escape, RESPAWN_KEY_GAP),
-                (TapKey::R, RESPAWN_KEY_GAP),
-                (TapKey::Enter, RESPAWN_WAIT),
-            ] {
-                if !input.tap_key(key, RESPAWN_KEY_HOLD, interrupted)? {
-                    return Ok(TransitionResult::Interrupted);
-                }
-                if wait_interrupted(after, &interrupted) {
-                    return Ok(TransitionResult::Interrupted);
-                }
-            }
-
-            // Natro's hive camera reset ends with ZoomOut 5.
-            if !zoom_out_camera(input, 5, &interrupted)? {
+    let actions = if uses_walk_return(kind, config.return_method) {
+        route::walk_return_to_field(
+            config.field,
+            config.hive_slot,
+            config.hive_bees,
+            config.sprinkler,
+            config.move_method,
+            config.base_speed,
+        )
+    } else {
+        for (key, after) in [
+            (TapKey::Escape, RESPAWN_KEY_GAP),
+            (TapKey::R, RESPAWN_KEY_GAP),
+            (TapKey::Enter, RESPAWN_WAIT),
+        ] {
+            if !input.tap_key(key, RESPAWN_KEY_HOLD, interrupted)? {
                 return Ok(TransitionResult::Interrupted);
             }
+            if wait_interrupted(after, &interrupted) {
+                return Ok(TransitionResult::Interrupted);
+            }
+        }
 
-            route::respawn_to_field(
-                config.field,
-                config.hive_slot,
-                config.sprinkler,
-                config.move_method,
-                config.base_speed,
-            )
-        };
+        // Natro's hive camera reset ends with ZoomOut 5.
+        if !zoom_out_camera(input, 5, &interrupted)? {
+            return Ok(TransitionResult::Interrupted);
+        }
+
+        route::respawn_to_field(
+            config.field,
+            config.hive_slot,
+            config.sprinkler,
+            config.move_method,
+            config.base_speed,
+        )
+    };
     for action in actions {
         if interrupted() {
             return Ok(TransitionResult::Interrupted);
@@ -1199,9 +1201,10 @@ fn ocr_worker(
 
 #[cfg(test)]
 mod tests {
-    use super::{locate_sprinkler_in_ppm, next_step};
+    use super::{TransitionKind, locate_sprinkler_in_ppm, next_step, uses_walk_return};
     use crate::core::ocr;
     use crate::core::patterns::{PatternIter, PatternKind};
+    use crate::core::route::ReturnMethod;
 
     fn ppm_with_block(color: [u8; 3], block: Option<(usize, usize, usize)>) -> Vec<u8> {
         let (width, height) = (100, 160);
@@ -1232,6 +1235,26 @@ mod tests {
         let data = ppm_with_block([1, 216, 255], Some((40, 80, 10)));
         let partial = ocr::parse_ppm(&data).unwrap();
         assert_eq!(locate_sprinkler_in_ppm(&partial), None);
+    }
+
+    #[test]
+    fn walk_return_is_only_used_for_full_backpack_walk() {
+        assert!(uses_walk_return(
+            TransitionKind::BackpackFull,
+            ReturnMethod::Walk
+        ));
+        assert!(!uses_walk_return(
+            TransitionKind::BackpackFull,
+            ReturnMethod::Reset
+        ));
+        assert!(!uses_walk_return(
+            TransitionKind::StartAtField,
+            ReturnMethod::Walk
+        ));
+        assert!(!uses_walk_return(
+            TransitionKind::StartAtField,
+            ReturnMethod::Reset
+        ));
     }
 
     #[test]
