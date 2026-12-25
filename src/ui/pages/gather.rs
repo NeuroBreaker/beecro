@@ -2,7 +2,7 @@ use crate::core::config::GatherConfig;
 use crate::core::ipc::focus_game;
 use crate::core::launch::{run_box, saved_display, saved_socket};
 use crate::core::patterns::{PatternKind, PatternOptions, PatternSize};
-use crate::core::route::{FieldKind, MoveMethod, SprinklerKind};
+use crate::core::route::{FieldKind, MoveMethod, ReturnMethod, SprinklerKind};
 use crate::log_error;
 use gtk::{
     Adjustment,
@@ -150,6 +150,22 @@ pub fn build_page(
     move_method_row.append(&move_method_label);
     move_method_row.append(&move_method);
 
+    let return_method_label = Label::new(Some("To hive by"));
+    return_method_label.set_halign(Start);
+    let return_method = ComboBoxText::new();
+    for method in ReturnMethod::ALL {
+        return_method.append(Some(method.as_str()), method.label());
+    }
+    return_method.set_active_id(Some(ReturnMethod::default().as_str()));
+    return_method.set_halign(End);
+    return_method.set_tooltip_text(Some(
+        "Walk back to the hive or reset when the backpack is full",
+    ));
+
+    let return_method_row = GtkBox::new(Horizontal, 12);
+    return_method_row.append(&return_method_label);
+    return_method_row.append(&return_method);
+
     let sprinkler_label = Label::new(Some("Sprinkler"));
     sprinkler_label.set_halign(Start);
     let sprinkler = ComboBoxText::new();
@@ -166,6 +182,7 @@ pub fn build_page(
     let options = GtkBox::new(Vertical, 6);
     options.append(&field_row);
     options.append(&move_method_row);
+    options.append(&return_method_row);
     options.append(&sprinkler_row);
     options.append(&pattern_row);
     options.append(&pattern_size_row);
@@ -207,6 +224,7 @@ pub fn build_page(
     invert_lr.set_active(initial.pattern_options.invert_lr);
     field.set_active_id(Some(initial.field.as_str()));
     move_method.set_active_id(Some(initial.move_method.as_str()));
+    return_method.set_active_id(Some(initial.return_method.as_str()));
     sprinkler.set_active_id(Some(initial.sprinkler.as_str()));
 
     let persist: Rc<dyn Fn()> = {
@@ -226,6 +244,7 @@ pub fn build_page(
         let invert_lr = invert_lr.clone();
         let field = field.clone();
         let move_method = move_method.clone();
+        let return_method = return_method.clone();
         let sprinkler = sprinkler.clone();
         Rc::new(move || {
             let settings = GatherConfig::new(
@@ -259,6 +278,12 @@ pub fn build_page(
                     .and_then(|id| MoveMethod::parse(&id))
                     .unwrap_or_default(),
             )
+            .with_return_method(
+                return_method
+                    .active_id()
+                    .and_then(|id| ReturnMethod::parse(&id))
+                    .unwrap_or_default(),
+            )
             .with_hive_bees(hive_bees.value() as u32)
             .with_sprinkler(
                 sprinkler
@@ -289,7 +314,13 @@ pub fn build_page(
         let persist = Rc::clone(&persist);
         spin.connect_value_changed(move |_| persist());
     }
-    for combo in [&pattern, &pattern_size, &move_method, &sprinkler] {
+    for combo in [
+        &pattern,
+        &pattern_size,
+        &move_method,
+        &return_method,
+        &sprinkler,
+    ] {
         let persist = Rc::clone(&persist);
         combo.connect_changed(move |_| persist());
     }
@@ -304,6 +335,7 @@ pub fn build_page(
         let facing_corner = facing_corner.clone();
         let invert_fb = invert_fb.clone();
         let invert_lr = invert_lr.clone();
+        let return_method = return_method.clone();
         let full_percent = full_percent.clone();
         Rc::new(move |field| {
             let defaults = field.defaults();
@@ -313,6 +345,7 @@ pub fn build_page(
             facing_corner.set_active(defaults.pattern_options.facing_corner);
             invert_fb.set_active(defaults.pattern_options.invert_fb);
             invert_lr.set_active(defaults.pattern_options.invert_lr);
+            return_method.set_active_id(Some(ReturnMethod::default().as_str()));
             full_percent.set_value(defaults.full_percent as f64);
         })
     };
@@ -387,6 +420,10 @@ pub fn build_page(
             .active_id()
             .and_then(|id| MoveMethod::parse(&id))
             .unwrap_or_default();
+        let return_method_kind = return_method
+            .active_id()
+            .and_then(|id| ReturnMethod::parse(&id))
+            .unwrap_or_default();
         let sprinkler_kind = sprinkler
             .active_id()
             .and_then(|id| SprinklerKind::parse(&id))
@@ -404,6 +441,7 @@ pub fn build_page(
             })
             .with_field(field_kind)
             .with_move_method(move_method_kind)
+            .with_return_method(return_method_kind)
             .with_hive_bees(hive_bees.value() as u32)
             .with_sprinkler(sprinkler_kind)
             .with_sensitivity(sensitivity_for_start.get())

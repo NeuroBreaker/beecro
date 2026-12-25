@@ -19,9 +19,9 @@ crash the game.
 
 Multiple accounts can run at the same time. The **Account** selector at the top
 of the window switches between six account pages. Each account has its own
-individual settings (field, move method, hive bees, sprinkler, pattern and its
-size/repetition/invert options, hive slot, OCR options, sensitivity and base
-speed), its own **Connect** nested compositor/game instance
+individual settings (field, move method, return method, hive bees, sprinkler,
+pattern and its size/repetition/invert options, hive slot, OCR options,
+sensitivity and base speed), its own **Connect** nested compositor/game instance
 and its own
 gather helper, so they can be started, paused and stopped independently. Each
 account's Nightcap profile is isolated under
@@ -106,12 +106,19 @@ below 25 bees). Travel uses the default post-respawn camera direction and
 Shift Lock off, like the rest of the macro. Changing the field, move method or
 hive bees before **Start** makes the helper respawn and follow the new route.
 
-Natro Macro's `paths/gtp-*.ahk` (hive to planter) and `paths/wf-*.ahk` (field
-back to hive) routes, including their portal, glider, cannon and hive-slot
-branches, are ported as route builders in `src/core/route.rs`. The helper
-still uses the respawn flow on a full backpack, and the planter page is not
-implemented yet, so those two route families are currently available to tests
-and future UI wiring rather than executed by **Start**.
+**To hive by** selects what happens when the backpack is full: **Walk**
+(default, Natro Macro's `FieldReturnType`) follows Natro's `paths/wf-*.ahk`
+route on foot back to the hive, while **Reset** respawns there directly. The
+`wf` routes include the same portal, glider, yellow-cannon, `HiveBees`
+(Stump/Pineapple below 12 bees, Pine Tree below 25 bees) and `MoveMethod`
+branches as Natro; before walking back the helper undoes the field camera
+rotation, matching Natro's gather exit. After converting at the hive, the
+helper travels to the selected field again.
+
+Natro Macro's `paths/gtp-*.ahk` (hive to planter) routes are ported as route
+builders in `src/core/route.rs` in the same way, but the planter page is not
+implemented yet, so `gtp` routes are currently available to tests and future
+UI wiring rather than executed by **Start**.
 
 ## Sprinklers
 
@@ -150,13 +157,15 @@ When the backpack reaches the threshold, the helper:
 
 1. stops the current pattern leg and releases all movement keys and the left
    mouse button;
-2. sends `Esc`, `R`, `Enter` with pauses to respawn the character, then waits
-   for the respawn;
-3. respawns directly at the character's hive and presses `E` to convert the
-   full backpack into honey. With OCR enabled it then waits for the Pollen
-   counter to drop to nearly empty (checking at least once per second, bounded
-   to 120 s so a missing reading cannot block travel); with OCR disabled it
-   pauses briefly instead;
+2. with **To hive by** set to **Reset**, sends `Esc`, `R`, `Enter` with pauses
+   to respawn at the character's hive. With **Walk**, it undoes the field
+   camera rotation, follows the selected field's Natro `wf` route on foot and
+   then finds the player's own hive by Natro's `nm_findHiveSlot` scan (holds
+   left until the `Make Honey` / `Collect Pollen` prompt is visible);
+3. presses `E` at the hive to convert the full backpack into honey. With OCR
+   enabled it then waits for the Pollen counter to drop to nearly empty
+   (checking at least once per second, bounded to 120 s so a missing reading
+   cannot block travel); with OCR disabled it pauses briefly instead;
 4. walks forward 5 tiles and right `9.2 × HiveSlot − 4` tiles from the hive to
    the ramp, then follows the selected field's Natro route (Cannon branch when
    **Move method** is Cannon, walking branch when it is Walk, or the field's
@@ -166,16 +175,16 @@ When the backpack reaches the threshold, the helper:
 6. re-presses the left mouse button, resets the pattern iterator and continues
    the configured pattern from the field arrival point.
 
-The same respawn and travel sequence also runs on the first **Start** and on
+The respawn and travel sequence still runs on the first **Start** and on
 **Start** after a **Stop**, before the selected pattern starts moving. That
 guarantees the character is at the selected field regardless of where it was
 when the helper was started or stopped.
 
 OCR only re-arms its full-backpack trigger after a reading below the threshold,
 so a stuck counter after conversion cannot cause an endless respawn loop. The
-travel route assumes the standard camera direction after a fresh respawn and
-Shift Lock disabled. **Hive bees** only changes the ported `wf`/`gtp` branches
-noted above; it does not change the respawn `gtf` travel yet.
+travel routes assume the standard camera direction after a fresh respawn or
+field gather and Shift Lock disabled. **Hive bees** changes the `wf`/`gtp`
+branches noted above; it does not change the `gtf` or respawn travel yet.
 
 **Pause** or **Stop** during the respawn/travel sequence immediately releases
 all input. After a **Pause**, the next **Start** restarts the sequence from the
@@ -192,10 +201,10 @@ Wayland session:
    compositor and game. Repeat for other accounts to run them simultaneously.
 2. On the **Settings** page enter that account's base BSS movement speed
    (without temporary buffs) and Roblox sensitivity. On the Gather page choose
-   the farm **Field**, **Move method** and **Sprinkler**, and adjust **Hive
-   bees**, **Pattern**, **Pattern size**, **Pattern reps**, **Facing corner**,
-   **Invert F/B**, **Invert L/R**, **Hive slot** and the OCR options. Keys
-   follow one another without any idle delay.
+   the farm **Field**, **Move method**, **To hive by** and **Sprinkler**, and
+   adjust **Hive bees**, **Pattern**, **Pattern size**, **Pattern reps**,
+   **Facing corner**, **Invert F/B**, **Invert L/R**, **Hive slot** and the OCR
+   options. Keys follow one another without any idle delay.
 3. Press **Start** to respawn, travel to the selected field and begin gathering;
    use **Pause** or **Stop** to release the input. **Pause** keeps the current
    route position, while **Stop** resets it and makes the next **Start**
@@ -209,7 +218,7 @@ The helper can also be started directly from the command line:
 beecro --gather <WAYLAND_DISPLAY> <base_speed> <pattern> \
        [hive_slot] [ocr_interval_ms] [full_percent] [on|off] [field] [sprinkler] \
        [sensitivity] [move_method] [hive_bees] [pattern_size] [pattern_reps] \
-       [facing_corner] [invert_fb] [invert_lr] [account]
+       [facing_corner] [invert_fb] [invert_lr] [account] [return_method]
 ```
 
 For example, `beecro --gather wayland-1 32.2 Snake 6 5000 100 off
@@ -227,8 +236,9 @@ is the Roblox `MouseSensitivity` value (default `1.0`); move methods are
 sizes are `XS`, `S`, `M`, `L` and `XL`; `pattern_reps` is 1–9; the three
 pattern options are `on`/`off` switches; omitted pattern options use the
 selected field's `FieldDefault` (Sunflower defaults: size `M`, 4 reps,
-Invert L/R `on`, Invert F/B and Facing corner `off`); and the optional
-`account` number (default `1`) tags every log line as `[Account <n>]`.
+Invert L/R `on`, Invert F/B and Facing corner `off`); the optional `account`
+number (default `1`) tags every log line as `[Account <n>]`; and return methods
+are `Walk` (default) and `Reset`.
 
 Log lines are written to stderr with a local timestamp, level and account
 scope, for example:

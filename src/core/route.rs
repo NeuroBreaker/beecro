@@ -1,15 +1,16 @@
-//! Travel routes used after a respawn to reach the selected field.
+//! Travel routes used to reach the selected field and walk back to the hive.
 //!
 //! Adapted from Natro Macro (GPL-3.0):
 //! - `paths/gtf-*.ahk`, `paths/gtp-*.ahk` and `paths/wf-*.ahk`, including
 //!   their `MoveMethod` and `HiveBees` branches,
-//! - `submacros/natro_macro.ahk`: `nm_Reset`, `nm_gotoRamp`, `nm_gotoCannon`
-//!   and `nm_Walk`.
+//! - `submacros/natro_macro.ahk`: `nm_Reset`, `nm_gotoRamp`, `nm_gotoCannon`,
+//!   `nm_walkFrom` and `nm_Walk`.
 //!
-//! BSS respawns the character directly at its own hive, so the trip starts
+//! BSS respawns the character directly at its own hive, so a reset trip starts
 //! with converting pollen there, then walks forward/right to the cannon ramp
-//! and follows the field's Natro path. Distances are expressed in tiles (four
-//! studs) and scale with the live movement speed.
+//! and follows the field's Natro path. A walk-back trip follows Natro's
+//! `wf-*.ahk` return path instead of respawning. Distances are expressed in
+//! tiles (four studs) and scale with the live movement speed.
 
 use crate::core::navigate::MovementKey;
 use crate::core::patterns::{PatternKind, PatternOptions, PatternSize};
@@ -241,6 +242,35 @@ impl MoveMethod {
     }
 }
 
+/// How a full backpack gets back to the hive, matching Natro's `FieldReturnType`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReturnMethod {
+    #[default]
+    Walk,
+    Reset,
+}
+
+impl ReturnMethod {
+    pub const ALL: [Self; 2] = [Self::Walk, Self::Reset];
+
+    pub fn label(self) -> &'static str {
+        self.as_str()
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Walk => "Walk",
+            Self::Reset => "Reset",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|method| method.as_str().eq_ignore_ascii_case(value))
+    }
+}
+
 /// Sprinkler item used at the field, matching Natro Macro's sprinkler types.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SprinklerKind {
@@ -319,6 +349,8 @@ pub enum TravelAction {
     GoToCannon,
     /// Jump and press the hotbar key while airborne to place a sprinkler.
     JumpSprinkler,
+    /// Natro `nm_findHiveSlot`: walk left until the player's hive prompt appears.
+    FindHiveSlot,
 }
 
 fn walk(keys: &'static [MovementKey], tiles: f32) -> TravelAction {
@@ -1324,7 +1356,6 @@ pub fn hive_to_planter(
     actions
 }
 
-#[allow(dead_code)]
 fn hive_pad_switch(hive_slot: u32) -> Vec<TravelAction> {
     if hive_slot == 3 {
         vec![walk(BACK, 2.7)]
@@ -1333,7 +1364,6 @@ fn hive_pad_switch(hive_slot: u32) -> Vec<TravelAction> {
     }
 }
 
-#[allow(dead_code)]
 fn yellow_cannon_to_hive() -> Vec<TravelAction> {
     vec![
         tap_hold(TapKey::Space, 50),
@@ -1345,7 +1375,6 @@ fn yellow_cannon_to_hive() -> Vec<TravelAction> {
     ]
 }
 
-#[allow(dead_code)]
 fn long_glider_walk() -> Vec<TravelAction> {
     vec![
         walk(FWD, 12.0),
@@ -1366,8 +1395,7 @@ fn long_glider_walk() -> Vec<TravelAction> {
     ]
 }
 
-// shortcut: Natro's SetKeyDelay 150 pacing is approximated as 170 ms taps plus 50 ms gaps; re-check in game before wiring wf.
-#[allow(dead_code)]
+// shortcut: Natro's SetKeyDelay 150 pacing is approximated as 170 ms taps plus 50 ms gaps; re-check in game if turns drift.
 fn rotated_hive_tap(key: TapKey, times: u8, hold_ms: u64, gap_ms: u64) -> Vec<TravelAction> {
     let mut actions = Vec::new();
     for _ in 0..times {
@@ -1380,8 +1408,6 @@ fn rotated_hive_tap(key: TapKey, times: u8, hold_ms: u64, gap_ms: u64) -> Vec<Tr
 /// Natro Macro `paths/wf-*.ahk`: walk from the field back to the player's
 /// hive after gathering. `hive_bees` and `move_method` select the same
 /// branches as in Natro; the route ends next to the hive pad.
-// shortcut: wf routes are not executed yet; the helper still respawns on a full backpack.
-#[allow(dead_code)]
 pub fn walk_from_field(
     field: FieldKind,
     hive_slot: u32,
@@ -1833,6 +1859,16 @@ fn field_camera_rotation(field: FieldKind) -> Vec<TravelAction> {
     }
 }
 
+/// Natro rotates the field camera back before walking to the hive.
+fn field_camera_reset(field: FieldKind) -> Vec<TravelAction> {
+    let defaults = field.defaults();
+    match defaults.rotate_direction {
+        RotateDirection::None => Vec::new(),
+        RotateDirection::Left => vec![rotate_right(defaults.rotate_turns)],
+        RotateDirection::Right => vec![rotate_left(defaults.rotate_turns)],
+    }
+}
+
 /// Complete route after `Esc -> R -> Enter` respawns the character at its
 /// hive: convert there, walk to the ramp, follow the selected field path,
 /// place the selected sprinklers and apply the field's camera rotation.
@@ -1851,12 +1887,35 @@ pub fn respawn_to_field(
     actions
 }
 
+/// Full-backpack walk return: undo the field camera rotation, follow the
+/// field's Natro `wf` path to the hive, then convert and travel to the field.
+pub fn walk_return_to_field(
+    field: FieldKind,
+    hive_slot: u32,
+    hive_bees: u32,
+    sprinkler: SprinklerKind,
+    move_method: MoveMethod,
+    base_speed: f64,
+) -> Vec<TravelAction> {
+    let mut actions = field_camera_reset(field);
+    actions.extend(walk_from_field(field, hive_slot, hive_bees, move_method));
+    actions.push(TravelAction::FindHiveSlot);
+    actions.extend(respawn_to_field(
+        field,
+        hive_slot,
+        sprinkler,
+        move_method,
+        base_speed,
+    ));
+    actions
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        FieldKind, MoveMethod, RotateDirection, SprinklerKind, SprinklerLocation, TravelAction,
-        field_route, hive_to_planter, hive_to_ramp, planter_route, respawn_to_field,
-        rotation_hold_ms, sprinkler_route, walk_from_field,
+        FieldKind, MoveMethod, ReturnMethod, RotateDirection, SprinklerKind, SprinklerLocation,
+        TravelAction, field_route, hive_to_planter, hive_to_ramp, planter_route, respawn_to_field,
+        rotation_hold_ms, sprinkler_route, walk_from_field, walk_return_to_field,
     };
     use crate::core::navigate::MovementKey;
     use crate::core::patterns::{PatternKind, PatternSize};
@@ -1914,6 +1973,15 @@ mod tests {
         }
         assert_eq!(MoveMethod::parse("unknown"), None);
         assert_eq!(MoveMethod::default(), MoveMethod::Cannon);
+    }
+
+    #[test]
+    fn return_method_names_round_trip() {
+        for method in ReturnMethod::ALL {
+            assert_eq!(ReturnMethod::parse(method.as_str()), Some(method));
+        }
+        assert_eq!(ReturnMethod::parse("unknown"), None);
+        assert_eq!(ReturnMethod::default(), ReturnMethod::Walk);
     }
 
     #[test]
@@ -2044,6 +2112,43 @@ mod tests {
                     },
                 ]
         }));
+    }
+
+    #[test]
+    fn walk_return_undoes_field_rotation_then_walks_and_converts() {
+        let route = walk_return_to_field(
+            FieldKind::PineTree,
+            6,
+            50,
+            SprinklerKind::None,
+            MoveMethod::Cannon,
+            28.0,
+        );
+        assert_eq!(
+            route[0],
+            TravelAction::Tap {
+                key: TapKey::Period,
+                times: 2,
+                hold_ms: 20,
+            }
+        );
+        let walk = walk_from_field(FieldKind::PineTree, 6, 50, MoveMethod::Cannon);
+        assert_eq!(&route[1..1 + walk.len()], walk.as_slice());
+        assert_eq!(route[1 + walk.len()], TravelAction::FindHiveSlot);
+        assert_eq!(route[2 + walk.len()], TravelAction::ConvertPollen);
+
+        let sunflower = walk_return_to_field(
+            FieldKind::Sunflower,
+            6,
+            50,
+            SprinklerKind::None,
+            MoveMethod::Cannon,
+            28.0,
+        );
+        let walk = walk_from_field(FieldKind::Sunflower, 6, 50, MoveMethod::Cannon);
+        assert_eq!(&sunflower[..walk.len()], walk.as_slice());
+        assert_eq!(sunflower[walk.len()], TravelAction::FindHiveSlot);
+        assert_eq!(sunflower[1 + walk.len()], TravelAction::ConvertPollen);
     }
 
     #[test]

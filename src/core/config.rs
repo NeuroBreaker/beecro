@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow};
 use super::{
     env::runtime_dir,
     patterns::{PatternKind, PatternOptions, PatternSize},
-    route::{FieldKind, MoveMethod, SprinklerKind},
+    route::{FieldKind, MoveMethod, ReturnMethod, SprinklerKind},
 };
 
 /// BSS has six hive slots. Slot 6 is the default used by Natro Macro.
@@ -46,6 +46,8 @@ pub struct GatherConfig {
     pub field: FieldKind,
     /// Natro movement method for field and planter routes (Cannon or Walk).
     pub move_method: MoveMethod,
+    /// How a full backpack returns to the hive (Walk or Reset).
+    pub return_method: ReturnMethod,
     /// Number of bees in the hive (0..=50), used by route branches.
     pub hive_bees: u32,
     /// Sprinkler placed after arriving at the field (None disables it).
@@ -77,6 +79,7 @@ impl GatherConfig {
             pattern_options: field.defaults().pattern_options,
             field,
             move_method: MoveMethod::default(),
+            return_method: ReturnMethod::default(),
             hive_bees: DEFAULT_HIVE_BEES,
             sprinkler: SprinklerKind::default(),
             hive_slot: DEFAULT_HIVE_SLOT,
@@ -101,6 +104,11 @@ impl GatherConfig {
 
     pub fn with_move_method(mut self, move_method: MoveMethod) -> Self {
         self.move_method = move_method;
+        self
+    }
+
+    pub fn with_return_method(mut self, return_method: ReturnMethod) -> Self {
+        self.return_method = return_method;
         self
     }
 
@@ -145,7 +153,7 @@ impl GatherConfig {
     /// [hive_slot] [ocr_interval_ms] [full_percent] [on|off] [field]
     /// [sprinkler] [sensitivity] [move_method] [hive_bees]
     /// [pattern_size] [pattern_reps] [facing_corner] [invert_fb] [invert_lr]
-    /// [account]`.
+    /// [account] [return_method]`.
     pub fn from_args() -> Result<Option<Self>> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let Some(position) = args.iter().position(|arg| arg == "--gather") else {
@@ -255,6 +263,12 @@ impl GatherConfig {
             )?,
         };
         let account = parse_optional_u32(17, "account")?.unwrap_or(1);
+        let return_method = match values.get(18) {
+            Some(raw) => {
+                ReturnMethod::parse(raw).ok_or_else(|| anyhow!("unknown return method: {raw}"))?
+            }
+            None => ReturnMethod::default(),
+        };
 
         Ok(Self::new(
             account,
@@ -267,6 +281,7 @@ impl GatherConfig {
         .with_sensitivity(sensitivity)
         .with_hive_slot(hive_slot)
         .with_move_method(move_method)
+        .with_return_method(return_method)
         .with_hive_bees(hive_bees)
         .with_pattern_options(pattern_options)
         .with_ocr(ocr_enabled, ocr_interval_ms, full_percent))
@@ -294,6 +309,7 @@ impl GatherConfig {
             switch(self.pattern_options.invert_fb).to_owned(),
             switch(self.pattern_options.invert_lr).to_owned(),
             self.account.to_string(),
+            self.return_method.as_str().to_owned(),
         ]
     }
 
@@ -314,7 +330,7 @@ impl GatherConfig {
     /// Settings as written to `control_path` by the GUI.
     pub fn control_line(&self) -> String {
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             self.base_speed,
             self.pattern.as_str(),
             self.hive_slot,
@@ -331,7 +347,8 @@ impl GatherConfig {
             switch(self.pattern_options.facing_corner),
             switch(self.pattern_options.invert_fb),
             switch(self.pattern_options.invert_lr),
-            self.account
+            self.account,
+            self.return_method.as_str()
         )
     }
 
@@ -402,6 +419,10 @@ impl GatherConfig {
             Some(raw) => MoveMethod::parse(raw)?,
             None => MoveMethod::default(),
         };
+        let return_method = match values.get("return_method") {
+            Some(raw) => ReturnMethod::parse(raw)?,
+            None => ReturnMethod::default(),
+        };
         let ocr_enabled = match values.get("ocr_enabled") {
             Some(raw) => parse_switch(raw)?,
             None => true,
@@ -431,6 +452,7 @@ impl GatherConfig {
             )
             .with_field(field)
             .with_move_method(move_method)
+            .with_return_method(return_method)
             .with_hive_bees(u32::try_from(number("hive_bees", DEFAULT_HIVE_BEES as u64)?).ok()?)
             .with_sprinkler(sprinkler)
             .with_sensitivity(float("sensitivity", DEFAULT_SENSITIVITY)?)
@@ -479,6 +501,7 @@ impl GatherConfig {
                 "pattern_invert_lr = {}\n",
                 "field = \"{}\"\n",
                 "move_method = \"{}\"\n",
+                "return_method = \"{}\"\n",
                 "hive_bees = {}\n",
                 "sprinkler = \"{}\"\n",
                 "hive_slot = {}\n",
@@ -496,6 +519,7 @@ impl GatherConfig {
             self.pattern_options.invert_lr,
             self.field.as_str(),
             self.move_method.as_str(),
+            self.return_method.as_str(),
             self.hive_bees,
             self.sprinkler.as_str(),
             self.hive_slot,
@@ -601,6 +625,12 @@ impl GatherConfig {
         pattern_options.invert_lr =
             parse_option_switch(15, "invert L/R", pattern_options.invert_lr)?;
         let account = parse_optional_u32(16, "account")?.unwrap_or(self.account);
+        let return_method = match values.get(17) {
+            Some(raw) => {
+                ReturnMethod::parse(raw).ok_or_else(|| anyhow!("unknown return method: {raw}"))?
+            }
+            None => self.return_method,
+        };
 
         *self = Self::new(
             account,
@@ -610,6 +640,7 @@ impl GatherConfig {
         )
         .with_field(field)
         .with_move_method(move_method)
+        .with_return_method(return_method)
         .with_hive_bees(hive_bees)
         .with_sprinkler(sprinkler)
         .with_sensitivity(sensitivity)
@@ -639,7 +670,7 @@ mod tests {
         DEFAULT_SENSITIVITY, GatherConfig,
     };
     use crate::core::patterns::{PatternKind, PatternOptions, PatternSize};
-    use crate::core::route::{FieldKind, MoveMethod, SprinklerKind};
+    use crate::core::route::{FieldKind, MoveMethod, ReturnMethod, SprinklerKind};
 
     fn pattern_options() -> PatternOptions {
         PatternOptions {
@@ -657,6 +688,7 @@ mod tests {
             .with_pattern_options(pattern_options())
             .with_field(FieldKind::Sunflower)
             .with_move_method(MoveMethod::Walk)
+            .with_return_method(ReturnMethod::Reset)
             .with_hive_bees(12)
             .with_sprinkler(SprinklerKind::Diamond)
             .with_sensitivity(1.5)
@@ -704,6 +736,11 @@ mod tests {
                 .apply_control("28.0 Snake 6 5000 100 on PineTree None 1.0 Cannon 50 M many")
                 .is_err()
         );
+        assert!(
+            updated
+                .apply_control("28.0 Snake 6 5000 100 on PineTree None 1.0 Cannon 50 M 4 off off off 1 Sideways")
+                .is_err()
+        );
     }
 
     #[test]
@@ -719,6 +756,7 @@ mod tests {
         );
         assert_eq!(config.field, FieldKind::Sunflower);
         assert_eq!(config.move_method, MoveMethod::Cannon);
+        assert_eq!(config.return_method, ReturnMethod::Walk);
         assert_eq!(config.hive_bees, DEFAULT_HIVE_BEES);
         assert_eq!(config.sprinkler, SprinklerKind::Supreme);
         assert_eq!(config.sensitivity, DEFAULT_SENSITIVITY);
@@ -734,6 +772,7 @@ mod tests {
             .with_pattern_options(pattern_options())
             .with_field(FieldKind::Coconut)
             .with_move_method(MoveMethod::Walk)
+            .with_return_method(ReturnMethod::Reset)
             .with_hive_bees(30)
             .with_sprinkler(SprinklerKind::Golden)
             .with_sensitivity(0.75)
@@ -758,6 +797,7 @@ mod tests {
         );
         assert_eq!(parsed.field, FieldKind::Sunflower);
         assert_eq!(parsed.move_method, MoveMethod::Cannon);
+        assert_eq!(parsed.return_method, ReturnMethod::Walk);
         assert_eq!(parsed.hive_bees, DEFAULT_HIVE_BEES);
         assert_eq!(parsed.sprinkler, SprinklerKind::Supreme);
         assert_eq!(parsed.sensitivity, DEFAULT_SENSITIVITY);
@@ -771,6 +811,7 @@ mod tests {
             .with_pattern_options(pattern_options())
             .with_field(FieldKind::Rose)
             .with_move_method(MoveMethod::Walk)
+            .with_return_method(ReturnMethod::Reset)
             .with_hive_bees(8)
             .with_sprinkler(SprinklerKind::Supreme)
             .with_sensitivity(0.5)
@@ -787,6 +828,7 @@ mod tests {
         assert!(saved.contains("pattern_size = \"L\"\n"));
         assert!(!saved.contains("columns"));
         assert!(saved.contains("pattern_invert_fb = true\n"));
+        assert!(saved.contains("return_method = \"Reset\"\n"));
         assert!(saved.contains("ocr_enabled = false\n"));
         assert_eq!(GatherConfig::load_settings_file(&path, 4), Some(original));
 

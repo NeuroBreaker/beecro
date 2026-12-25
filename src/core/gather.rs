@@ -19,7 +19,7 @@ use super::config::GatherConfig;
 use super::navigate::MovementKey;
 use super::ocr::{self, Pollen};
 use super::patterns::{PatternIter, PatternKind, Step};
-use super::route::{self, TravelAction};
+use super::route::{self, ReturnMethod, TravelAction};
 use super::wayland::{InputBackend, TapKey};
 use crate::{log_info, log_warn};
 
@@ -130,7 +130,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
     let mut resume_step: Option<Step> = None;
     // Both a fresh Start and Start after Stop respawn and travel to the
     // selected field before running the pattern.
-    let mut pending_transition = true;
+    let mut pending_transition = Some(TransitionKind::StartAtField);
 
     announce(&config);
 
@@ -154,7 +154,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 || config.pattern != previous_pattern
                 || config.pattern_options != previous_pattern_options
             {
-                pending_transition = true;
+                pending_transition = Some(TransitionKind::StartAtField);
                 ocr_armed = true;
             }
             if rebuild {
@@ -165,13 +165,13 @@ pub fn run(config: GatherConfig) -> Result<()> {
             speed.set_active(true);
         }
 
-        // A full backpack starts the respawn + travel sequence, and Pause in
-        // the middle of that sequence resumes it from the respawn on Start so
-        // the character never ends up halfway along a route.
-        if pending_transition {
+        // A full backpack starts the return + travel sequence, and Pause in
+        // the middle of that sequence resumes from the respawn on Start so the
+        // character never ends up halfway along a route.
+        if let Some(kind) = pending_transition {
             resume_step = None;
             ocr.deactivate();
-            match run_respawn_and_travel(
+            match run_transition(
                 &mut input,
                 &mut ocr,
                 &mut ocr_armed,
@@ -179,9 +179,10 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 &speed,
                 &stop,
                 &idle,
+                kind,
             )? {
                 TransitionResult::Completed => {
-                    pending_transition = false;
+                    pending_transition = None;
                     reset_gather_route(&config, &mut pattern_iter);
                     resume_step = None;
                     if config.ocr_enabled {
@@ -199,6 +200,10 @@ pub fn run(config: GatherConfig) -> Result<()> {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
+                    // Pause in the middle of a transition restarts from the
+                    // respawn on the next Start so the character never ends up
+                    // halfway along a route.
+                    pending_transition = Some(TransitionKind::StartAtField);
                     continue;
                 }
             }
@@ -219,10 +224,10 @@ pub fn run(config: GatherConfig) -> Result<()> {
         }
 
         if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
-            log_full_backpack(config.account, pollen, config.field);
+            log_full_backpack(config.account, pollen, config.field, config.return_method);
             ocr.deactivate();
             input.release_all()?;
-            pending_transition = true;
+            pending_transition = Some(TransitionKind::BackpackFull);
             continue;
         }
 
@@ -243,10 +248,10 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 wait_for(wait, &mut poll)
             };
             if let Some(pollen) = full_pollen {
-                log_full_backpack(config.account, pollen, config.field);
+                log_full_backpack(config.account, pollen, config.field, config.return_method);
                 ocr.deactivate();
                 input.release_all()?;
-                pending_transition = true;
+                pending_transition = Some(TransitionKind::BackpackFull);
                 continue;
             }
             if !remaining_wait.is_zero() {
@@ -281,10 +286,10 @@ pub fn run(config: GatherConfig) -> Result<()> {
         };
 
         if let Some(pollen) = full_pollen {
-            log_full_backpack(config.account, pollen, config.field);
+            log_full_backpack(config.account, pollen, config.field, config.return_method);
             ocr.deactivate();
             input.release_all()?;
-            pending_transition = true;
+            pending_transition = Some(TransitionKind::BackpackFull);
             continue;
         }
         if remaining > 0.0 {
@@ -342,15 +347,31 @@ fn wait_for(duration: Duration, interrupted: &mut impl FnMut() -> bool) -> Durat
     }
 }
 
-fn log_full_backpack(account: u32, pollen: Pollen, field: crate::core::route::FieldKind) {
+fn log_full_backpack(
+    account: u32,
+    pollen: Pollen,
+    field: crate::core::route::FieldKind,
+    return_method: ReturnMethod,
+) {
+    let travel = match return_method {
+        ReturnMethod::Walk => "walking back to hive, then traveling to",
+        ReturnMethod::Reset => "respawning and traveling to",
+    };
     log_info!(
         account,
-        "backpack full at {:.1}% ({}/{}), respawning and traveling to {}",
+        "backpack full at {:.1}% ({}/{}), {} {}",
         pollen.percent(),
         pollen.current,
         pollen.capacity,
+        travel,
         field.label()
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TransitionKind {
+    StartAtField,
+    BackpackFull,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -530,6 +551,68 @@ fn zoom_out_camera(
     Ok(true)
 }
 
+/// Natro Macro `nm_findHiveSlot`: after a walk-back path, hold Left until the
+/// player's own hive prompt (`Make Honey` / `Collect Pollen`) is visible, then
+/// retry with small Right corrections if the prompt was overrun.
+fn find_hive_slot(
+    input: &mut InputBackend,
+    config: &GatherConfig,
+    speed: &SpeedMonitor,
+    interrupted: &impl Fn() -> bool,
+) -> Result<bool> {
+    if interrupted() {
+        return Ok(false);
+    }
+    let prompt_visible = || ocr::hive_prompt_visible(&config.display).unwrap_or(false);
+    let mut found = prompt_visible();
+    if !found {
+        let left = input.keycodes(&[MovementKey::A]);
+        input.press_keys(&left)?;
+        let started = Instant::now();
+        while !interrupted() && started.elapsed() < Duration::from_secs(15) {
+            if prompt_visible() {
+                found = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        input.release_some(&left)?;
+        if interrupted() {
+            return Ok(false);
+        }
+    }
+
+    if !found {
+        log_warn!(
+            config.account,
+            "hive prompt was not found after walking back; continuing from here"
+        );
+        return Ok(true);
+    }
+
+    let right = input.keycodes(&[MovementKey::D]);
+    for attempt in 1..=10 {
+        if interrupted() {
+            return Ok(false);
+        }
+        if attempt == 10 {
+            break;
+        }
+        if wait_interrupted(Duration::from_millis(500), interrupted) {
+            return Ok(false);
+        }
+        if prompt_visible() {
+            return Ok(true);
+        }
+        input.walk_tiles(&right, 1.5, || speed.speed(), interrupted)?;
+    }
+    log_warn!(
+        config.account,
+        "hive prompt was not confirmed after walking back"
+    );
+    Ok(true)
+}
+
 /// Natro Macro `nm_gotoCannon`: jump up the ramp, slide right, hold Right
 /// while watching for the prompt, then back up in 1.5-tile steps if the prompt
 /// was overrun. Retries from the ramp up to 10 times. Returns `false` only
@@ -645,7 +728,8 @@ fn run_to_cannon(
     ))
 }
 
-fn run_respawn_and_travel(
+#[allow(clippy::too_many_arguments)]
+fn run_transition(
     input: &mut InputBackend,
     ocr: &mut OcrMonitor,
     ocr_armed: &mut bool,
@@ -653,6 +737,7 @@ fn run_respawn_and_travel(
     speed: &SpeedMonitor,
     stop: &AtomicBool,
     idle: &AtomicBool,
+    kind: TransitionKind,
 ) -> Result<TransitionResult> {
     let interrupted = || stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed);
     input.release_all()?;
@@ -660,31 +745,43 @@ fn run_respawn_and_travel(
         return Ok(TransitionResult::Interrupted);
     }
 
-    for (key, after) in [
-        (TapKey::Escape, RESPAWN_KEY_GAP),
-        (TapKey::R, RESPAWN_KEY_GAP),
-        (TapKey::Enter, RESPAWN_WAIT),
-    ] {
-        if !input.tap_key(key, RESPAWN_KEY_HOLD, interrupted)? {
-            return Ok(TransitionResult::Interrupted);
-        }
-        if wait_interrupted(after, &interrupted) {
-            return Ok(TransitionResult::Interrupted);
-        }
-    }
+    let actions =
+        if kind == TransitionKind::BackpackFull && config.return_method == ReturnMethod::Walk {
+            route::walk_return_to_field(
+                config.field,
+                config.hive_slot,
+                config.hive_bees,
+                config.sprinkler,
+                config.move_method,
+                config.base_speed,
+            )
+        } else {
+            for (key, after) in [
+                (TapKey::Escape, RESPAWN_KEY_GAP),
+                (TapKey::R, RESPAWN_KEY_GAP),
+                (TapKey::Enter, RESPAWN_WAIT),
+            ] {
+                if !input.tap_key(key, RESPAWN_KEY_HOLD, interrupted)? {
+                    return Ok(TransitionResult::Interrupted);
+                }
+                if wait_interrupted(after, &interrupted) {
+                    return Ok(TransitionResult::Interrupted);
+                }
+            }
 
-    // Natro's hive camera reset ends with ZoomOut 5.
-    if !zoom_out_camera(input, 5, &interrupted)? {
-        return Ok(TransitionResult::Interrupted);
-    }
+            // Natro's hive camera reset ends with ZoomOut 5.
+            if !zoom_out_camera(input, 5, &interrupted)? {
+                return Ok(TransitionResult::Interrupted);
+            }
 
-    let actions = route::respawn_to_field(
-        config.field,
-        config.hive_slot,
-        config.sprinkler,
-        config.move_method,
-        config.base_speed,
-    );
+            route::respawn_to_field(
+                config.field,
+                config.hive_slot,
+                config.sprinkler,
+                config.move_method,
+                config.base_speed,
+            )
+        };
     for action in actions {
         if interrupted() {
             return Ok(TransitionResult::Interrupted);
@@ -749,6 +846,11 @@ fn run_respawn_and_travel(
             TravelAction::GoToCannon => {
                 if !run_to_cannon(input, config, speed, &interrupted)? {
                     input.release_all()?;
+                    return Ok(TransitionResult::Interrupted);
+                }
+            }
+            TravelAction::FindHiveSlot => {
+                if !find_hive_slot(input, config, speed, &interrupted)? {
                     return Ok(TransitionResult::Interrupted);
                 }
             }

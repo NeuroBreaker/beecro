@@ -330,8 +330,36 @@ pub fn prepare_pollen_ppm(input: &[u8], threshold: u8) -> Result<Vec<u8>> {
 
 const RED_CANNON_WIDTH: usize = 27;
 const RED_CANNON_HEIGHT: usize = 12;
-const RED_CANNON_COLOR: [u8; 3] = [247, 255, 249];
+const PROMPT_COLOR: [u8; 3] = [247, 255, 249];
 const RED_CANNON_TOLERANCE: u8 = 2;
+
+/// Natro Macro `makehoney.png` / `collectpollen.png`: white pixels of the
+/// top-centre hive prompt, bit `x` set for each required pixel in a row.
+const MAKE_HONEY_WIDTH: usize = 25;
+const MAKE_HONEY_ROWS: [u64; 14] = [
+    0x1c00007, 0x1c00007, 0x1c00007, 0x1c1ff87, 0x1c1fe07, 0x1c07e07, 0x1c07c07, 0x1c01807,
+    0x1c01807, 0x1c01807, 0x1c01807, 0x1c01007, 0x1c00007, 0x1c00007,
+];
+const COLLECT_POLLEN_WIDTH: usize = 42;
+const COLLECT_POLLEN_ROWS: [u64; 17] = [
+    0x01ff8000000,
+    0x20008000000,
+    0x20008000000,
+    0x20008000000,
+    0x20008000000,
+    0x20008003fff,
+    0x200080041c1,
+    0x203f8004081,
+    0x20008004081,
+    0x20008004081,
+    0x20008004081,
+    0x20008004081,
+    0x20008004081,
+    0x20008004081,
+    0x20008004081,
+    0x20008004081,
+    0x20008004081,
+];
 
 fn red_cannon_template_pixel(x: usize, y: usize) -> bool {
     matches!(x, 0 | 1 | 17 | 18 | 25 | 26) || ((2..=6).contains(&x) && matches!(y, 2 | 3))
@@ -360,7 +388,7 @@ fn red_cannon_visible_in_ppm(ppm: &Ppm) -> bool {
                         continue;
                     }
                     let pixel = ((top + dy) * ppm.width + x + dx) * 3;
-                    for (channel, expected) in RED_CANNON_COLOR.iter().enumerate() {
+                    for (channel, expected) in PROMPT_COLOR.iter().enumerate() {
                         if ppm.pixels[pixel + channel].abs_diff(*expected) > RED_CANNON_TOLERANCE {
                             matched = false;
                             break 'candidate;
@@ -381,6 +409,53 @@ pub fn red_cannon_visible(display: &str) -> Result<bool> {
     let screenshot = capture_screen(display)?;
     let ppm = parse_ppm(&screenshot)?;
     Ok(red_cannon_visible_in_ppm(&ppm))
+}
+
+/// Detect Natro's hive prompt (`Make Honey` or `Collect Pollen`) in the
+/// top-centre HUD banner so walking back can stop at the player's own hive.
+fn prompt_template_visible_in_ppm(ppm: &Ppm, width: usize, height: usize, rows: &[u64]) -> bool {
+    let left = (ppm.width / 2).saturating_sub(200);
+    let right = (ppm.width / 2 + 200).min(ppm.width);
+    let bottom = 140.min(ppm.height);
+    if right < left + width || bottom < height {
+        return false;
+    }
+
+    for top in 0..=bottom - height {
+        for x in left..=right - width {
+            let mut matched = true;
+            'candidate: for (dy, row) in rows.iter().enumerate() {
+                for dx in 0..width {
+                    if row & (1_u64 << dx) == 0 {
+                        continue;
+                    }
+                    let pixel = ((top + dy) * ppm.width + x + dx) * 3;
+                    for (channel, expected) in PROMPT_COLOR.iter().enumerate() {
+                        if ppm.pixels[pixel + channel].abs_diff(*expected) > RED_CANNON_TOLERANCE {
+                            matched = false;
+                            break 'candidate;
+                        }
+                    }
+                }
+            }
+            if matched {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn hive_prompt_visible_in_ppm(ppm: &Ppm) -> bool {
+    prompt_template_visible_in_ppm(ppm, MAKE_HONEY_WIDTH, 14, &MAKE_HONEY_ROWS)
+        || prompt_template_visible_in_ppm(ppm, COLLECT_POLLEN_WIDTH, 17, &COLLECT_POLLEN_ROWS)
+}
+
+/// Capture the current game screen and check for the hive prompt.
+pub fn hive_prompt_visible(display: &str) -> Result<bool> {
+    let screenshot = capture_screen(display)?;
+    let ppm = parse_ppm(&screenshot)?;
+    Ok(hive_prompt_visible_in_ppm(&ppm))
 }
 
 /// Capture the current game screen and read the Pollen counter.
@@ -533,8 +608,8 @@ fn run_with_timeout(
 #[cfg(test)]
 mod tests {
     use super::{
-        OCR_MARGIN, OCR_SCALE, Pollen, parse_pollen, parse_ppm, prepare_pollen_ppm,
-        red_cannon_template_pixel, red_cannon_visible_in_ppm,
+        OCR_MARGIN, OCR_SCALE, Pollen, hive_prompt_visible_in_ppm, parse_pollen, parse_ppm,
+        prepare_pollen_ppm, red_cannon_template_pixel, red_cannon_visible_in_ppm,
     };
 
     #[test]
@@ -662,12 +737,52 @@ mod tests {
             for dx in 0..super::RED_CANNON_WIDTH {
                 if red_cannon_template_pixel(dx, dy) {
                     let pixel = data_start + ((origin_y + dy) * width + origin_x + dx) * 3;
-                    image[pixel..pixel + 3].copy_from_slice(&super::RED_CANNON_COLOR);
+                    image[pixel..pixel + 3].copy_from_slice(&super::PROMPT_COLOR);
                 }
             }
         }
         let ppm = parse_ppm(&image).unwrap();
         assert!(red_cannon_visible_in_ppm(&ppm));
+    }
+
+    #[test]
+    fn detects_hive_prompts() {
+        let width = 400;
+        let height = 140;
+        let mut image = format!("P6\n{width} {height}\n255\n").into_bytes();
+        image.extend(std::iter::repeat_n(0_u8, width * height * 3));
+        let ppm = parse_ppm(&image).unwrap();
+        assert!(!hive_prompt_visible_in_ppm(&ppm));
+
+        for (template_width, template_height, rows) in [
+            (super::MAKE_HONEY_WIDTH, 14, &super::MAKE_HONEY_ROWS[..]),
+            (
+                super::COLLECT_POLLEN_WIDTH,
+                17,
+                &super::COLLECT_POLLEN_ROWS[..],
+            ),
+        ] {
+            let origin_x = 150;
+            let origin_y = 40;
+            let data_start = image.len() - width * height * 3;
+            for (dy, row) in rows.iter().enumerate() {
+                for dx in 0..template_width {
+                    if row & (1_u64 << dx) != 0 {
+                        let pixel = data_start + ((origin_y + dy) * width + origin_x + dx) * 3;
+                        image[pixel..pixel + 3].copy_from_slice(&super::PROMPT_COLOR);
+                    }
+                }
+            }
+            let ppm = parse_ppm(&image).unwrap();
+            assert!(hive_prompt_visible_in_ppm(&ppm));
+            // Clear it again for the next template.
+            for y in origin_y..origin_y + template_height {
+                for x in origin_x..origin_x + template_width {
+                    let pixel = data_start + (y * width + x) * 3;
+                    image[pixel..pixel + 3].fill(0);
+                }
+            }
+        }
     }
 
     #[test]

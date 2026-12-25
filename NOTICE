@@ -16,8 +16,10 @@ Natro Macro is distributed under the GNU General Public License v3.0
 derivative of Natro Macro's patterns/*.ahk files, paths/gtf-*.ahk,
 paths/gtp-*.ahk, paths/wf-*.ahk and the movement/reset helpers in
 submacros/natro_macro.ahk (including nm_gotoRamp, nm_gotoCannon, nm_Reset,
-nm_convert, nm_setSprinkler, nm_JumpSprinkler, nm_fieldDriftCompensation and
-nm_LocateSprinkler), the speed-buff detection templates and movement-speed
+nm_walkFrom, nm_findHiveSlot, nm_convert, FieldReturnType Walk/Reset selection,
+nm_setSprinkler, nm_JumpSprinkler, nm_fieldDriftCompensation and
+nm_LocateSprinkler), the hive-prompt templates from convert/bitmaps.ahk, the
+speed-buff detection templates and movement-speed
 formula from lib/Walk.ahk (including buff_characters), the satellite/saturator
 template from nm_image_assets/fdc/bitmaps.ahk, and the red-cannon template from
 nm_image_assets/general/redcannon.png. When redistributing this project or a
