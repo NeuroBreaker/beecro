@@ -160,8 +160,20 @@ three planter slots and provides Natro's **Ready**, **-1HR**, **+1HR** and
 harvest delay; state is stored per account under
 `$XDG_CONFIG_HOME/beecro/planters-<account>.state` (or
 `~/.config/beecro/planters-<account>.state`) so the timer UI and the live
-helper see the same values. The rest of Natro's separate timer submacro
-(blenders, shrines, monsters and status) is outside this planter slice.
+helper see the same values.
+
+The **Blender & Wind Shrine Timers** panel below it ports Natro's three Blender
+slots and two Wind Shrine slots. Each row shows the selected item, timer and
+repeat count and provides **Ready**, **-1**, **+1** and **Add/Clear** actions
+with Natro's item, amount and finite/infinite repeat dialog. Its state is
+stored per account in
+`$XDG_CONFIG_HOME/beecro/blender_shrine-<account>.state` (or
+`~/.config/beecro/blender_shrine-<account>.state`). When the helper reaches a
+pattern cycle boundary it checks due Blender and Wind Shrine timers, travels
+with Natro's `gtc-blender`/`gtc-WindShrine` routes, and performs the same
+Blender crafting/donation interaction and Shrine loot sweep as Natro before
+returning to the gather field. The rest of Natro's separate timer submacro
+(monsters, status and the other collect tasks) is outside this slice.
 
 ## Sprinklers
 
@@ -251,7 +263,8 @@ Wayland session:
    **Facing corner**, **Invert F/B**, **Invert L/R**, **Hive slot** and the OCR
    options. On the **Planters** page choose Off/Automatic/Manual, configure
    priorities, allowed planters/fields and manual cycles, and use the timer
-   panel as needed. Keys follow one another without any idle delay.
+   panels (planters, Blender and Wind Shrine) as needed. Keys follow one
+   another without any idle delay.
 3. Press **Start** to respawn, travel to the selected field and begin gathering;
    use **Pause** or **Stop** to release the input. **Pause** keeps the current
    route position, while **Stop** resets it and makes the next **Start**

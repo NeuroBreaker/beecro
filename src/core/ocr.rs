@@ -690,6 +690,58 @@ fn template_png(name: &str) -> Option<&'static [u8]> {
         "badgelist.png" => include_bytes!("../../resources/images/general/badgelist.png"),
         "settingsmenu.png" => include_bytes!("../../resources/images/general/settingsmenu.png"),
         "shopmenu.png" => include_bytes!("../../resources/images/general/shopmenu.png"),
+        "CancelCraft.png" => include_bytes!("../../resources/images/general/CancelCraft.png"),
+        "EndCraftG.png" => include_bytes!("../../resources/images/general/EndCraftG.png"),
+        "EndCraftR.png" => include_bytes!("../../resources/images/general/EndCraftR.png"),
+        "NoItems.png" => include_bytes!("../../resources/images/general/NoItems.png"),
+        "dialog.png" => include_bytes!("../../resources/images/general/dialog.png"),
+        "BlueExtractB.png" => include_bytes!("../../resources/images/blender/BlueExtractB.png"),
+        "CausticWaxB.png" => include_bytes!("../../resources/images/blender/CausticWaxB.png"),
+        "EnzymesB.png" => include_bytes!("../../resources/images/blender/EnzymesB.png"),
+        "FieldDiceB.png" => include_bytes!("../../resources/images/blender/FieldDiceB.png"),
+        "GlitterB.png" => include_bytes!("../../resources/images/blender/GlitterB.png"),
+        "GlueB.png" => include_bytes!("../../resources/images/blender/GlueB.png"),
+        "GumdropsB.png" => include_bytes!("../../resources/images/blender/GumdropsB.png"),
+        "HardWaxB.png" => include_bytes!("../../resources/images/blender/HardWaxB.png"),
+        "LoadedDiceB.png" => include_bytes!("../../resources/images/blender/LoadedDiceB.png"),
+        "MoonCharmsB.png" => include_bytes!("../../resources/images/blender/MoonCharmsB.png"),
+        "OilB.png" => include_bytes!("../../resources/images/blender/OilB.png"),
+        "PurplePotionB.png" => include_bytes!("../../resources/images/blender/PurplePotionB.png"),
+        "RedExtractB.png" => include_bytes!("../../resources/images/blender/RedExtractB.png"),
+        "SmoothDiceB.png" => include_bytes!("../../resources/images/blender/SmoothDiceB.png"),
+        "SoftWaxB.png" => include_bytes!("../../resources/images/blender/SoftWaxB.png"),
+        "StarJellyB.png" => include_bytes!("../../resources/images/blender/StarJellyB.png"),
+        "SuperSmoothieB.png" => {
+            include_bytes!("../../resources/images/blender/SuperSmoothieB.png")
+        }
+        "SwirledWaxB.png" => include_bytes!("../../resources/images/blender/SwirledWaxB.png"),
+        "TropicalDrinkB.png" => include_bytes!("../../resources/images/blender/TropicalDrinkB.png"),
+        "TurpentineB.png" => include_bytes!("../../resources/images/blender/TurpentineB.png"),
+        "AntPass.png" => include_bytes!("../../resources/images/shrine/AntPass.png"),
+        "BlueExtract.png" => include_bytes!("../../resources/images/shrine/BlueExtract.png"),
+        "Blueberry.png" => include_bytes!("../../resources/images/shrine/Blueberry.png"),
+        "CausticWax.png" => include_bytes!("../../resources/images/shrine/CausticWax.png"),
+        "CloudVial.png" => include_bytes!("../../resources/images/shrine/CloudVial.png"),
+        "Enzymes.png" => include_bytes!("../../resources/images/shrine/Enzymes.png"),
+        "FieldDice.png" => include_bytes!("../../resources/images/shrine/FieldDice.png"),
+        "Glitter.png" => include_bytes!("../../resources/images/shrine/Glitter.png"),
+        "Glue.png" => include_bytes!("../../resources/images/shrine/Glue.png"),
+        "Gumdrops.png" => include_bytes!("../../resources/images/shrine/Gumdrops.png"),
+        "HardWax.png" => include_bytes!("../../resources/images/shrine/HardWax.png"),
+        "LoadedDice.png" => include_bytes!("../../resources/images/shrine/LoadedDice.png"),
+        "MoonCharms.png" => include_bytes!("../../resources/images/shrine/MoonCharms.png"),
+        "Oil.png" => include_bytes!("../../resources/images/shrine/Oil.png"),
+        "Pineapple.png" => include_bytes!("../../resources/images/shrine/Pineapple.png"),
+        "PurplePotion.png" => include_bytes!("../../resources/images/shrine/PurplePotion.png"),
+        "RedExtract.png" => include_bytes!("../../resources/images/shrine/RedExtract.png"),
+        "SmoothDice.png" => include_bytes!("../../resources/images/shrine/SmoothDice.png"),
+        "SoftWax.png" => include_bytes!("../../resources/images/shrine/SoftWax.png"),
+        "Starjelly.png" => include_bytes!("../../resources/images/shrine/Starjelly.png"),
+        "Strawberry.png" => include_bytes!("../../resources/images/shrine/Strawberry.png"),
+        "Sunflower.png" => include_bytes!("../../resources/images/shrine/Sunflower.png"),
+        "SwirledWax.png" => include_bytes!("../../resources/images/shrine/SwirledWax.png"),
+        "TropicalDrink.png" => include_bytes!("../../resources/images/shrine/TropicalDrink.png"),
+        "Turpentine.png" => include_bytes!("../../resources/images/shrine/Turpentine.png"),
         _ => return None,
     })
 }
@@ -747,9 +799,10 @@ fn decode_template(name: &str) -> Result<Template> {
 /// Natro `Gdip_ImageSearch` equivalent. Transparent template pixels are
 /// ignored; opaque pixels must all be within `tolerance` per channel.
 ///
-/// Search directions implemented are the ones used by the ported planter
-/// flow: 1 top->bottom/left->right, 2 bottom->top/left->right,
-/// 5 left->right/top->bottom and 8 right->left/top->bottom.
+/// Search directions follow Natro's `Gdip_ImageSearch`:
+/// 1 top->left->right, 2 bottom->left->right, 3 bottom->right->left,
+/// 4 top->right->left, 5 left->top->bottom, 6 left->bottom->top,
+/// 7 right->bottom->top and 8 right->top->bottom.
 pub(crate) fn find_template_in_ppm(
     ppm: &Ppm,
     name: &str,
@@ -789,45 +842,53 @@ pub(crate) fn find_template_in_ppm(
         true
     };
 
-    match direction {
-        2 => {
-            for y in (region.y..=max_y).rev() {
-                for x in region.x..=max_x {
-                    if matches_at(x, y) {
-                        return Ok(Some((x, y)));
-                    }
-                }
-            }
-        }
-        5 => {
-            for x in region.x..=max_x {
-                for y in region.y..=max_y {
-                    if matches_at(x, y) {
-                        return Ok(Some((x, y)));
-                    }
-                }
-            }
-        }
-        8 => {
-            for x in (region.x..=max_x).rev() {
-                for y in region.y..=max_y {
-                    if matches_at(x, y) {
-                        return Ok(Some((x, y)));
-                    }
-                }
-            }
-        }
-        _ => {
-            for y in region.y..=max_y {
-                for x in region.x..=max_x {
-                    if matches_at(x, y) {
-                        return Ok(Some((x, y)));
-                    }
-                }
-            }
-        }
-    }
-    Ok(None)
+    let found = match direction {
+        2 => (region.y..=max_y).rev().find_map(|y| {
+            (region.x..=max_x)
+                .find(|&x| matches_at(x, y))
+                .map(|x| (x, y))
+        }),
+        3 => (region.y..=max_y).rev().find_map(|y| {
+            (region.x..=max_x)
+                .rev()
+                .find(|&x| matches_at(x, y))
+                .map(|x| (x, y))
+        }),
+        4 => (region.y..=max_y).find_map(|y| {
+            (region.x..=max_x)
+                .rev()
+                .find(|&x| matches_at(x, y))
+                .map(|x| (x, y))
+        }),
+        5 => (region.x..=max_x).find_map(|x| {
+            (region.y..=max_y)
+                .find(|&y| matches_at(x, y))
+                .map(|y| (x, y))
+        }),
+        6 => (region.x..=max_x).find_map(|x| {
+            (region.y..=max_y)
+                .rev()
+                .find(|&y| matches_at(x, y))
+                .map(|y| (x, y))
+        }),
+        7 => (region.x..=max_x).rev().find_map(|x| {
+            (region.y..=max_y)
+                .rev()
+                .find(|&y| matches_at(x, y))
+                .map(|y| (x, y))
+        }),
+        8 => (region.x..=max_x).rev().find_map(|x| {
+            (region.y..=max_y)
+                .find(|&y| matches_at(x, y))
+                .map(|y| (x, y))
+        }),
+        _ => (region.y..=max_y).find_map(|y| {
+            (region.x..=max_x)
+                .find(|&x| matches_at(x, y))
+                .map(|x| (x, y))
+        }),
+    };
+    Ok(found)
 }
 
 fn nectar_percent_in_ppm(ppm: &Ppm<'_>, color: [u8; 3]) -> f64 {
@@ -1156,6 +1217,67 @@ mod tests {
             find_template_in_ppm(&changed, "yes.png", region, 10, 1).unwrap(),
             Some((origin_x, origin_y))
         );
+    }
+
+    #[test]
+    fn searches_all_eight_image_search_directions() {
+        let template = decode_template("yes.png").unwrap();
+        let (width, height) = (160, 90);
+        let mut image = format!("P6\n{width} {height}\n255\n").into_bytes();
+        let data_start = image.len();
+        image.extend(std::iter::repeat_n(0_u8, width * height * 3));
+        for (origin_x, origin_y) in [(5, 5), (120, 5), (5, 60), (120, 60)] {
+            for &(dx, dy, rgb) in &template.opaque {
+                let pixel = data_start + ((origin_y + dy) * width + origin_x + dx) * 3;
+                image[pixel..pixel + 3].copy_from_slice(&rgb);
+            }
+        }
+        let ppm = parse_ppm(&image).unwrap();
+        let region = SearchRegion::full(width, height);
+        let expected = [
+            (1, (5, 5)),
+            (2, (5, 60)),
+            (3, (120, 60)),
+            (4, (120, 5)),
+            (5, (5, 5)),
+            (6, (5, 60)),
+            (7, (120, 60)),
+            (8, (120, 5)),
+        ];
+        for (direction, position) in expected {
+            assert_eq!(
+                find_template_in_ppm(&ppm, "yes.png", region, 0, direction).unwrap(),
+                Some(position),
+                "direction {direction}"
+            );
+        }
+    }
+
+    #[test]
+    fn registers_collect_templates() {
+        for name in [
+            "CancelCraft.png",
+            "EndCraftG.png",
+            "EndCraftR.png",
+            "NoItems.png",
+            "dialog.png",
+        ] {
+            assert!(decode_template(name).is_ok(), "{name}");
+        }
+        for item in crate::core::blender_shrine::BlenderItem::ALL {
+            assert!(
+                decode_template(&item.image_name()).is_ok(),
+                "{}",
+                item.as_str()
+            );
+        }
+        for item in crate::core::blender_shrine::ShrineItem::ALL {
+            assert!(
+                decode_template(item.image_name()).is_ok(),
+                "{}",
+                item.as_str()
+            );
+        }
     }
 
     #[test]

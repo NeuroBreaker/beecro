@@ -15,6 +15,7 @@ use signal_hook::{
 };
 
 use super::buffs::SpeedMonitor;
+use super::collect_actions::{CollectTick, run_collect_tick};
 use super::config::GatherConfig;
 use super::navigate::MovementKey;
 use super::ocr::{self, Pollen};
@@ -337,7 +338,28 @@ pub fn run(config: GatherConfig) -> Result<()> {
                         }
                         pending_transition = Some(TransitionKind::StartAtField);
                     }
-                    PlanterBoundary::Continue => {}
+                    PlanterBoundary::Continue => {
+                        match run_collect_boundary(
+                            &mut input,
+                            &mut ocr,
+                            &mut ocr_armed,
+                            &mut config,
+                            &speed,
+                            &stop,
+                            &idle,
+                        )? {
+                            CollectBoundary::Transition => {
+                                pending_transition = Some(TransitionKind::StartAtField);
+                            }
+                            CollectBoundary::Interrupted => {
+                                if stop.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                pending_transition = Some(TransitionKind::StartAtField);
+                            }
+                            CollectBoundary::Continue => {}
+                        }
+                    }
                 }
             }
             continue;
@@ -407,7 +429,28 @@ pub fn run(config: GatherConfig) -> Result<()> {
                     }
                     pending_transition = Some(TransitionKind::StartAtField);
                 }
-                PlanterBoundary::Continue => {}
+                PlanterBoundary::Continue => {
+                    match run_collect_boundary(
+                        &mut input,
+                        &mut ocr,
+                        &mut ocr_armed,
+                        &mut config,
+                        &speed,
+                        &stop,
+                        &idle,
+                    )? {
+                        CollectBoundary::Transition => {
+                            pending_transition = Some(TransitionKind::StartAtField);
+                        }
+                        CollectBoundary::Interrupted => {
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            pending_transition = Some(TransitionKind::StartAtField);
+                        }
+                        CollectBoundary::Continue => {}
+                    }
+                }
             }
         }
     }
@@ -456,6 +499,41 @@ enum PlanterBoundary {
     Continue,
     Transition,
     Interrupted,
+}
+
+enum CollectBoundary {
+    Continue,
+    Transition,
+    Interrupted,
+}
+
+fn run_collect_boundary(
+    input: &mut InputBackend,
+    ocr: &mut OcrMonitor,
+    ocr_armed: &mut bool,
+    config: &mut GatherConfig,
+    speed: &SpeedMonitor,
+    stop: &AtomicBool,
+    idle: &AtomicBool,
+) -> Result<CollectBoundary> {
+    let CollectTick {
+        changed,
+        interrupted,
+    } = match run_collect_tick(input, ocr, ocr_armed, config, speed, stop, idle) {
+        Ok(tick) => tick,
+        Err(error) => {
+            log_warn!(config.account, "collect action failed: {error:#}");
+            input.release_all()?;
+            return Ok(CollectBoundary::Transition);
+        }
+    };
+    if interrupted {
+        return Ok(CollectBoundary::Interrupted);
+    }
+    if changed {
+        return Ok(CollectBoundary::Transition);
+    }
+    Ok(CollectBoundary::Continue)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1088,6 +1166,14 @@ pub(crate) fn execute_actions(
             TravelAction::Release { keys } => {
                 let keycodes = input.keycodes(keys);
                 input.release_some(&keycodes)?;
+            }
+            TravelAction::HoldTap { key } => {
+                let keycode = input.tap_keycode(key);
+                input.press_keys(&[keycode])?;
+            }
+            TravelAction::ReleaseTap { key } => {
+                let keycode = input.tap_keycode(key);
+                input.release_some(&[keycode])?;
             }
             TravelAction::Wait { millis } => {
                 if wait_interrupted(Duration::from_millis(millis), interrupted) {

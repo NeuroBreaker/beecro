@@ -335,6 +335,10 @@ pub enum TravelAction {
     Hold { keys: &'static [MovementKey] },
     /// Release only the listed held keys.
     Release { keys: &'static [MovementKey] },
+    /// Press a non-movement key and keep it held for the following actions.
+    HoldTap { key: TapKey },
+    /// Release a non-movement key held by `HoldTap`.
+    ReleaseTap { key: TapKey },
     /// Wait for a fixed duration while Pause/Stop stay responsive.
     Wait { millis: u64 },
     /// Tap `key` `times` times, holding each press for `hold_ms`.
@@ -1340,6 +1344,166 @@ pub fn planter_route(
     }
 }
 
+/// Natro Macro `paths/gtc-blender.ahk` (after the respawn): `nm_gotoRamp`
+/// followed by the Walk or Cannon branch to the Blender.
+pub fn blender_collect_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 31.0),
+            walk(LEFT, 7.8),
+            walk(BACK, 10.0),
+            walk(RIGHT, 5.0),
+            walk(FWD, 1.5),
+            walk(LEFT, 60.0),
+            walk(RIGHT, 3.75),
+            walk(FWD, 38.0),
+            rotate_left(4),
+            walk(RIGHT, 14.0),
+            walk(FWD_LEFT, 15.0),
+            walk(BACK, 1.0),
+            wait(200),
+            walk(RIGHT, 25.0),
+            wait(200),
+            rotate_right(2),
+            wait(200),
+            walk(FWD, 15.0),
+            walk(FWD_RIGHT, 1.0),
+            walk(FWD, 7.0),
+            walk(BACK, 3.0),
+            walk(LEFT, 26.0),
+            walk(FWD_LEFT, 1.0),
+            wait(300),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            hold(BACK_RIGHT),
+            wait(925),
+            tap_space(2),
+            wait(2850),
+            release(BACK),
+            wait(1450),
+            tap(TapKey::Space),
+            release(RIGHT),
+            wait(600),
+            walk(FWD_LEFT, 10.0),
+            walk(FWD_LEFT, 10.0),
+            walk(BACK, 1.0),
+            wait(200),
+            walk(RIGHT, 25.0),
+            wait(200),
+            rotate_right(2),
+            wait(200),
+            walk(FWD, 15.0),
+            walk(FWD_RIGHT, 1.0),
+            walk(FWD, 7.0),
+            walk(BACK, 3.0),
+            walk(LEFT, 26.0),
+            walk(FWD_LEFT, 1.0),
+            wait(300),
+        ]),
+    }
+    actions
+}
+
+/// Natro Macro `paths/gtc-WindShrine.ahk`: from the hive/ramp to the Wind
+/// Shrine donation dialog.
+pub fn wind_shrine_route(hive_slot: u32) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    actions.extend([
+        hold(RIGHT),
+        tap_hold(TapKey::Space, 100),
+        advance(2.0),
+        hold(FWD),
+        advance(1.8),
+        release(FWD),
+        advance(30.0),
+        release(RIGHT),
+        tap_hold(TapKey::Space, 300),
+        walk(RIGHT, 4.0),
+        walk(FWD, 5.0),
+        walk(RIGHT, 3.0),
+        tap_hold(TapKey::Space, 300),
+        walk(FWD, 6.0),
+        walk(FWD_LEFT, 2.0),
+        walk(FWD, 8.0),
+        hold(FWD_RIGHT),
+        advance(11.0),
+        release(RIGHT),
+        tap_hold(TapKey::Space, 200),
+        wait(1100),
+        tap_hold(TapKey::Space, 200),
+        advance(18.0),
+        tap_hold(TapKey::Space, 200),
+        wait(200),
+        walk(FWD_RIGHT, 21.0),
+        tap_hold(TapKey::Space, 300),
+        walk(FWD, 3.0),
+        walk(RIGHT, 19.5),
+        tap_hold(TapKey::Space, 300),
+        walk(RIGHT, 3.0),
+        rotate_right(2),
+        wait(200),
+        walk(FWD_RIGHT, 13.0),
+        walk(RIGHT, 10.0),
+        tap_hold(TapKey::LShift, 50),
+        tap_hold(TapKey::Space, 2000),
+        tap_hold(TapKey::LShift, 20),
+        wait(1000),
+        TravelAction::HoldTap { key: TapKey::Space },
+        wait(120),
+        hold(RIGHT),
+        wait(130),
+        TravelAction::ReleaseTap { key: TapKey::Space },
+        release(RIGHT),
+        walk(RIGHT, 13.0),
+        wait(750),
+    ]);
+    actions
+}
+
+/// Wind Shrine loot sweep from `nm_shrine`'s `gatherloot` movement string.
+pub fn wind_shrine_loot_route() -> Vec<TravelAction> {
+    let mut actions = vec![
+        walk(FWD_RIGHT, 7.0),
+        walk(FWD, 10.0),
+        walk(FWD_RIGHT, 10.0),
+        walk(BACK, 7.0),
+        walk(RIGHT, 2.0),
+        walk(BACK, 3.75),
+        walk(LEFT, 3.0),
+    ];
+    for _ in 0..4 {
+        actions.extend([
+            walk(LEFT, 5.0),
+            walk(BACK, 1.5),
+            walk(RIGHT, 5.0),
+            walk(BACK, 1.5),
+        ]);
+    }
+    for _ in 0..2 {
+        actions.extend([
+            walk(LEFT, 15.0),
+            walk(FWD, 1.0),
+            walk(RIGHT, 15.0),
+            walk(FWD, 1.0),
+        ]);
+    }
+    actions.push(walk(LEFT, 15.0));
+    for _ in 0..4 {
+        actions.extend([
+            walk(FWD, 1.5),
+            walk(RIGHT, 5.0),
+            walk(FWD, 1.5),
+            walk(LEFT, 5.0),
+        ]);
+    }
+    actions
+}
+
 /// Natro Macro `nm_gotoRamp` followed by `paths/gtp-*.ahk`.
 pub fn hive_to_planter(
     field: FieldKind,
@@ -1951,13 +2115,54 @@ pub fn walk_return_to_field(
 mod tests {
     use super::{
         FieldKind, MoveMethod, ReturnMethod, RotateDirection, SprinklerKind, SprinklerLocation,
-        TravelAction, field_camera_reset, field_route, hive_to_planter, hive_to_ramp,
-        planter_route, respawn_to_field, rotation_hold_ms, sprinkler_route, walk_from_field,
-        walk_return_to_field,
+        TravelAction, blender_collect_route, field_camera_reset, field_route, hive_to_planter,
+        hive_to_ramp, planter_route, respawn_to_field, rotation_hold_ms, sprinkler_route,
+        walk_from_field, walk_return_to_field, wind_shrine_loot_route, wind_shrine_route,
     };
     use crate::core::navigate::MovementKey;
     use crate::core::patterns::{PatternKind, PatternSize};
     use crate::core::wayland::TapKey;
+
+    #[test]
+    fn collect_routes_match_natro_path_shape() {
+        for move_method in MoveMethod::ALL {
+            let route = blender_collect_route(3, move_method);
+            assert_eq!(&route[..2], &hive_to_ramp(3)[..]);
+            assert_eq!(
+                route
+                    .iter()
+                    .filter(|action| **action == TravelAction::GoToCannon)
+                    .count(),
+                usize::from(move_method == MoveMethod::Cannon)
+            );
+            assert_eq!(route.last(), Some(&TravelAction::Wait { millis: 300 }));
+        }
+        let walk = blender_collect_route(2, MoveMethod::Walk);
+        assert_eq!(
+            walk[2],
+            TravelAction::Walk {
+                keys: &[MovementKey::S, MovementKey::A],
+                tiles: 67.5
+            }
+        );
+        let cannon = blender_collect_route(2, MoveMethod::Cannon);
+        assert!(cannon.contains(&TravelAction::Hold {
+            keys: &[MovementKey::S, MovementKey::D]
+        }));
+        let shrine = wind_shrine_route(4);
+        assert_eq!(&shrine[..2], &hive_to_ramp(4)[..]);
+        assert!(shrine.contains(&TravelAction::HoldTap { key: TapKey::Space }));
+        assert!(shrine.contains(&TravelAction::ReleaseTap { key: TapKey::Space }));
+        assert_eq!(shrine.last(), Some(&TravelAction::Wait { millis: 750 }));
+        assert_eq!(wind_shrine_loot_route().len(), 48);
+        assert_eq!(
+            wind_shrine_loot_route()[0],
+            TravelAction::Walk {
+                keys: &[MovementKey::W, MovementKey::D],
+                tiles: 7.0
+            }
+        );
+    }
 
     #[test]
     fn ramp_distance_depends_on_hive_slot() {

@@ -1,4 +1,6 @@
+pub mod blender_shrine;
 pub mod buffs;
+pub mod collect_actions;
 pub mod config;
 pub mod env;
 pub mod gather;

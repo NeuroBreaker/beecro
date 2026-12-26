@@ -5,8 +5,10 @@ The movement patterns in src/core/patterns.rs (Snake, CornerXSnake, Lines,
 Squares, Diamonds, Fork, Auryn, Slimline, SuperCat, XSnake, e_lol) and the
 travel routes in src/core/route.rs and src/core/gather.rs (hive-to-ramp walk,
 the field routes from paths/gtf-*.ahk with both Cannon and walking branches,
-and the planter/return routes from paths/gtp-*.ahk and paths/wf-*.ahk with
-their HiveBees/MoveMethod branches) are adapted from Natro Macro:
+the planter/return routes from paths/gtp-*.ahk and paths/wf-*.ahk with
+their HiveBees/MoveMethod branches, and the Blender/Wind Shrine routes from
+paths/gtc-blender.ahk and paths/gtc-WindShrine.ahk) are adapted from Natro
+Macro:
 
     https://github.com/NatroTeam/NatroMacro
     Copyright (c) NatroTeam and contributors
@@ -14,7 +16,8 @@ their HiveBees/MoveMethod branches) are adapted from Natro Macro:
 Natro Macro is distributed under the GNU General Public License v3.0
 (GPL-3.0). The pattern definitions and route structure in this project are a
 derivative of Natro Macro's patterns/*.ahk files, paths/gtf-*.ahk,
-paths/gtp-*.ahk, paths/wf-*.ahk and the movement/reset helpers in
+paths/gtp-*.ahk, paths/wf-*.ahk, paths/gtc-blender.ahk,
+paths/gtc-WindShrine.ahk and the movement/reset helpers in
 submacros/natro_macro.ahk (including nm_gotoRamp, nm_gotoCannon, nm_Reset,
 nm_walkFrom, nm_findHiveSlot, nm_convert, FieldReturnType Walk/Reset selection,
 nm_setSprinkler, nm_JumpSprinkler, nm_fieldDriftCompensation and
@@ -31,9 +34,19 @@ src/core/planter_actions.rs is adapted from Natro Macro's Planter tab,
 `mp_Planter`, `mp_PlantPlanter`, `mp_UseGlitter`, `mp_HarvestPlanter`,
 `nm_PlanterDetection`, `nm_PlanterTimeUpdate`, `nm_searchForE`, the planter
 timer submacro, lib/nm_OpenMenu.ahk, lib/nm_InventorySearch.ahk and the planter
-image-search calls in submacros/natro_macro.ahk. The embedded planter/menu/
-inventory templates under resources/images are copied from Natro Macro's
-nm_image_assets (3Planters.PNG, planteralready.PNG, standing.png, e_button.png,
-general/{yes,no,e_button,itemmenu,questlog,beemenu,badgelist,settingsmenu,
-shopmenu}.png and inventory/{glitter,item,<Planter>}.png). When redistributing
-this project or a derivative work, comply with the GPL-3.0 license terms.
+image-search calls in submacros/natro_macro.ahk.
+
+The Blender and Wind Shrine timer state, rotation and collection workflows in
+src/core/blender_shrine.rs, src/core/collect_actions.rs and the timer panel in
+src/ui/pages/planters.rs are adapted from Natro Macro's `nm_Blender`,
+`nm_BlenderRotation`, `nm_shrine`, `nm_ShrineRotation`, the Blender/Shrine
+sections of submacros/PlanterTimers.ahk and lib/Gdip_ImageSearch.ahk.
+
+The embedded planter/menu/inventory/Blender/Shrine templates under
+resources/images are copied from Natro Macro's nm_image_assets (3Planters.PNG,
+planteralready.PNG, standing.png, e_button.png, general/{yes,no,e_button,
+itemmenu,questlog,beemenu,badgelist,settingsmenu,shopmenu,CancelCraft,
+EndCraftG,EndCraftR,NoItems,dialog}.png, blender/<Item>B.png,
+shrine/<Item>.png and inventory/{glitter,item,<Planter>}.png). When
+redistributing this project or a derivative work, comply with the GPL-3.0
+license terms.

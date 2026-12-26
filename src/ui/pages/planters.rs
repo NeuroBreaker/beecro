@@ -15,6 +15,7 @@ use gtk::{
 use gtk4 as gtk;
 
 use crate::core::{
+    blender_shrine::{BlenderItem, BlenderShrineState, RepeatLimit, ShrineItem},
     planters::{
         AutoFull, ManualHarvestInterval, Nectar, PlanterConfig, PlanterKind, PlanterMode,
         PlanterState, TimerAction, add_timer_planter, adjust_planter_timer, timer_label,
@@ -325,6 +326,7 @@ pub fn build_page(account: u32, config: ConfigRef) -> GtkBox {
         });
     }
     inner.append(&timer_frame);
+    inner.append(&build_collect_timers(account, &outer));
 
     // Automatic planters (Planters+).
     let (auto_frame, auto_box) = section("Automatic Planters (Planters+)");
@@ -662,6 +664,380 @@ pub fn build_page(account: u32, config: ConfigRef) -> GtkBox {
     inner.append(&manual_frame);
 
     outer
+}
+
+fn build_collect_timers(account: u32, root_box: &GtkBox) -> Frame {
+    let (frame, content) = section("Blender & Wind Shrine Timers");
+    let mut blender_labels = Vec::new();
+    let mut blender_buttons = Vec::new();
+    let mut blender_rows = Vec::new();
+    for _ in 0..3 {
+        let (row, label, buttons) = collect_timer_row();
+        content.append(&row);
+        blender_labels.push(label);
+        blender_buttons.push(buttons[3].clone());
+        blender_rows.push(buttons);
+    }
+    let mut shrine_labels = Vec::new();
+    let mut shrine_buttons = Vec::new();
+    let mut shrine_rows = Vec::new();
+    for _ in 0..2 {
+        let (row, label, buttons) = collect_timer_row();
+        content.append(&row);
+        shrine_labels.push(label);
+        shrine_buttons.push(buttons[3].clone());
+        shrine_rows.push(buttons);
+    }
+
+    let refresh: Rc<dyn Fn()> = {
+        let labels = blender_labels.clone();
+        let buttons = blender_buttons.clone();
+        let shrine_labels = shrine_labels.clone();
+        let shrine_buttons = shrine_buttons.clone();
+        Rc::new(move || {
+            refresh_collect_ui(account, &labels, &buttons, &shrine_labels, &shrine_buttons);
+        })
+    };
+
+    for (slot, row) in blender_rows.iter().enumerate() {
+        let refresh_ready = Rc::clone(&refresh);
+        row[0].connect_clicked(move |_| {
+            let mut state = BlenderShrineState::load(account);
+            if state.blender_ready(slot)
+                && let Err(error) = state.save(account)
+            {
+                log_error!(account, "failed to save Blender timer: {error:#}");
+            }
+            refresh_ready();
+        });
+        let refresh_sub = Rc::clone(&refresh);
+        row[1].connect_clicked(move |_| {
+            let mut state = BlenderShrineState::load(account);
+            if state.blender_adjust_amount(slot, -1)
+                && let Err(error) = state.save(account)
+            {
+                log_error!(account, "failed to save Blender timer: {error:#}");
+            }
+            refresh_sub();
+        });
+        let refresh_add = Rc::clone(&refresh);
+        row[2].connect_clicked(move |_| {
+            let mut state = BlenderShrineState::load(account);
+            if state.blender_adjust_amount(slot, 1)
+                && let Err(error) = state.save(account)
+            {
+                log_error!(account, "failed to save Blender timer: {error:#}");
+            }
+            refresh_add();
+        });
+        let refresh_clear = Rc::clone(&refresh);
+        let root = root_box.clone();
+        row[3].connect_clicked(move |_| {
+            let mut state = BlenderShrineState::load(account);
+            if state.blender[slot].item.is_none() {
+                let parent = root.root().and_downcast::<Window>();
+                open_add_blender_dialog(parent.as_ref(), account, slot, Rc::clone(&refresh_clear));
+            } else {
+                if state.blender_clear(slot)
+                    && let Err(error) = state.save(account)
+                {
+                    log_error!(account, "failed to save Blender timer: {error:#}");
+                }
+                refresh_clear();
+            }
+        });
+    }
+
+    for (slot, row) in shrine_rows.iter().enumerate() {
+        let refresh_ready = Rc::clone(&refresh);
+        row[0].connect_clicked(move |_| {
+            let mut state = BlenderShrineState::load(account);
+            if state.shrine_ready(slot)
+                && let Err(error) = state.save(account)
+            {
+                log_error!(account, "failed to save Wind Shrine timer: {error:#}");
+            }
+            refresh_ready();
+        });
+        let refresh_sub = Rc::clone(&refresh);
+        row[1].connect_clicked(move |_| {
+            let mut state = BlenderShrineState::load(account);
+            if state.shrine_adjust_amount(slot, -1)
+                && let Err(error) = state.save(account)
+            {
+                log_error!(account, "failed to save Wind Shrine timer: {error:#}");
+            }
+            refresh_sub();
+        });
+        let refresh_add = Rc::clone(&refresh);
+        row[2].connect_clicked(move |_| {
+            let mut state = BlenderShrineState::load(account);
+            if state.shrine_adjust_amount(slot, 1)
+                && let Err(error) = state.save(account)
+            {
+                log_error!(account, "failed to save Wind Shrine timer: {error:#}");
+            }
+            refresh_add();
+        });
+        let refresh_clear = Rc::clone(&refresh);
+        let root = root_box.clone();
+        row[3].connect_clicked(move |_| {
+            let mut state = BlenderShrineState::load(account);
+            if state.shrine[slot].item.is_none() {
+                let parent = root.root().and_downcast::<Window>();
+                open_add_shrine_dialog(parent.as_ref(), account, slot, Rc::clone(&refresh_clear));
+            } else {
+                if state.shrine_clear(slot)
+                    && let Err(error) = state.save(account)
+                {
+                    log_error!(account, "failed to save Wind Shrine timer: {error:#}");
+                }
+                refresh_clear();
+            }
+        });
+    }
+
+    refresh();
+    glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
+        refresh();
+        glib::ControlFlow::Continue
+    });
+    frame
+}
+
+fn collect_timer_row() -> (GtkBox, Label, Vec<Button>) {
+    let row = GtkBox::new(Horizontal, 6);
+    let label = Label::new(None);
+    label.set_halign(Start);
+    label.set_hexpand(true);
+    label.set_xalign(0.0);
+    row.append(&label);
+    let ready = Button::with_label("Ready");
+    let sub = Button::with_label("-1");
+    let add = Button::with_label("+1");
+    let add_clear = Button::with_label("Add");
+    row.append(&ready);
+    row.append(&sub);
+    row.append(&add);
+    row.append(&add_clear);
+    (row, label, vec![ready, sub, add, add_clear])
+}
+
+fn refresh_collect_ui(
+    account: u32,
+    blender_labels: &[Label],
+    blender_buttons: &[Button],
+    shrine_labels: &[Label],
+    shrine_buttons: &[Button],
+) {
+    let mut state = BlenderShrineState::load(account);
+    let now = now_unix();
+    // Derived count only affects the label; writing it from the UI could race
+    // with the helper saving collection state.
+    let _ = state.update_blender_count(now);
+    for index in 0..3 {
+        let item = state.blender[index].item;
+        let text = match item {
+            None => format!("Blender {}: No Item", index + 1),
+            Some(item) => format!(
+                "Blender {}: {} {} — {}",
+                index + 1,
+                item.label(),
+                state.blender_amount_label(index),
+                state.blender_time_label(index, now)
+            ),
+        };
+        if let Some(label) = blender_labels.get(index) {
+            label.set_text(&text);
+        }
+        if let Some(button) = blender_buttons.get(index) {
+            button.set_label(if item.is_none() { "Add" } else { "Clear" });
+        }
+    }
+    for index in 0..2 {
+        let item = state.shrine[index].item;
+        let text = match item {
+            None => format!("Wind Shrine {}: No Item", index + 1),
+            Some(item) => format!(
+                "Wind Shrine {}: {} {} — {}",
+                index + 1,
+                item.label(),
+                state.shrine_amount_label(index),
+                state.shrine_time_label(index, now)
+            ),
+        };
+        if let Some(label) = shrine_labels.get(index) {
+            label.set_text(&text);
+        }
+        if let Some(button) = shrine_buttons.get(index) {
+            button.set_label(if item.is_none() { "Add" } else { "Clear" });
+        }
+    }
+}
+
+fn open_add_blender_dialog(
+    parent: Option<&Window>,
+    account: u32,
+    slot_index: usize,
+    refresh: Rc<dyn Fn()>,
+) {
+    let window = Window::builder()
+        .title(format!("Add Blender Item to Slot {}", slot_index + 1))
+        .modal(true)
+        .default_width(320)
+        .build();
+    if let Some(parent) = parent {
+        window.set_transient_for(Some(parent));
+    }
+    let content = GtkBox::builder()
+        .orientation(Vertical)
+        .spacing(8)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+
+    let item_combo = ComboBoxText::new();
+    for item in BlenderItem::ADD_DIALOG {
+        item_combo.append(Some(item.as_str()), item.label());
+    }
+    item_combo.set_active_id(Some(BlenderItem::ADD_DIALOG[0].as_str()));
+    content.append(&labeled_row("Item", &item_combo));
+
+    let amount = spin_with_default(1.0, 1.0, 999.0);
+    content.append(&labeled_row("Amount", &amount));
+    let repeat = spin_with_default(1.0, 1.0, 999.0);
+    content.append(&labeled_row("Repeat", &repeat));
+    let infinite = CheckButton::with_label("Infinite");
+    {
+        let repeat = repeat.clone();
+        infinite.connect_toggled(move |check| repeat.set_sensitive(!check.is_active()));
+    }
+    content.append(&infinite);
+
+    let error_label = Label::new(Some(""));
+    error_label.set_halign(Start);
+    content.append(&error_label);
+    let add_button = Button::with_label(&format!("Add to Slot {}", slot_index + 1));
+    content.append(&add_button);
+    {
+        let window = window.clone();
+        let item_combo = item_combo.clone();
+        let amount = amount.clone();
+        let repeat = repeat.clone();
+        let infinite = infinite.clone();
+        let error_label = error_label.clone();
+        add_button.connect_clicked(move |_| {
+            let Some(item) = item_combo
+                .active_id()
+                .and_then(|id| BlenderItem::parse(&id))
+            else {
+                error_label.set_text("Choose an item");
+                return;
+            };
+            let index = if infinite.is_active() {
+                RepeatLimit::Infinite
+            } else {
+                RepeatLimit::Count(repeat.value() as u32)
+            };
+            let mut state = BlenderShrineState::load(account);
+            if !state.add_blender_slot(slot_index, item, amount.value() as u32, index) {
+                error_label.set_text("Could not add item");
+                return;
+            }
+            if let Err(error) = state.save(account) {
+                log_error!(account, "failed to save Blender timer: {error:#}");
+                error_label.set_text("Could not save timer");
+                return;
+            }
+            refresh();
+            window.close();
+        });
+    }
+    window.set_child(Some(&content));
+    window.present();
+}
+
+fn open_add_shrine_dialog(
+    parent: Option<&Window>,
+    account: u32,
+    slot_index: usize,
+    refresh: Rc<dyn Fn()>,
+) {
+    let window = Window::builder()
+        .title(format!("Add Wind Shrine Item to Slot {}", slot_index + 1))
+        .modal(true)
+        .default_width(320)
+        .build();
+    if let Some(parent) = parent {
+        window.set_transient_for(Some(parent));
+    }
+    let content = GtkBox::builder()
+        .orientation(Vertical)
+        .spacing(8)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+
+    let item_combo = ComboBoxText::new();
+    for item in ShrineItem::ALL {
+        item_combo.append(Some(item.as_str()), item.label());
+    }
+    item_combo.set_active_id(Some(ShrineItem::ALL[0].as_str()));
+    content.append(&labeled_row("Item", &item_combo));
+
+    let amount = spin_with_default(1.0, 1.0, 999.0);
+    content.append(&labeled_row("Amount", &amount));
+    let repeat = spin_with_default(1.0, 1.0, 999.0);
+    content.append(&labeled_row("Repeat", &repeat));
+    let infinite = CheckButton::with_label("Infinite");
+    {
+        let repeat = repeat.clone();
+        infinite.connect_toggled(move |check| repeat.set_sensitive(!check.is_active()));
+    }
+    content.append(&infinite);
+
+    let error_label = Label::new(Some(""));
+    error_label.set_halign(Start);
+    content.append(&error_label);
+    let add_button = Button::with_label(&format!("Add to Slot {}", slot_index + 1));
+    content.append(&add_button);
+    {
+        let window = window.clone();
+        let item_combo = item_combo.clone();
+        let amount = amount.clone();
+        let repeat = repeat.clone();
+        let infinite = infinite.clone();
+        let error_label = error_label.clone();
+        add_button.connect_clicked(move |_| {
+            let Some(item) = item_combo.active_id().and_then(|id| ShrineItem::parse(&id)) else {
+                error_label.set_text("Choose an item");
+                return;
+            };
+            let index = if infinite.is_active() {
+                RepeatLimit::Infinite
+            } else {
+                RepeatLimit::Count(repeat.value() as u32)
+            };
+            let mut state = BlenderShrineState::load(account);
+            if !state.add_shrine_slot(slot_index, item, amount.value() as u32, index) {
+                error_label.set_text("Could not add item");
+                return;
+            }
+            if let Err(error) = state.save(account) {
+                log_error!(account, "failed to save Wind Shrine timer: {error:#}");
+                error_label.set_text("Could not save timer");
+                return;
+            }
+            refresh();
+            window.close();
+        });
+    }
+    window.set_child(Some(&content));
+    window.present();
 }
 
 fn refresh_timer_ui(account: u32, config: &ConfigRef, labels: &[Label], buttons: &[Button]) {
