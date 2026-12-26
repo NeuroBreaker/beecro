@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -10,7 +11,10 @@ use super::{
     env::runtime_dir,
     patterns::{PatternKind, PatternOptions, PatternSize},
     planters::PlanterConfig,
-    route::{FieldKind, MoveMethod, ReturnMethod, SprinklerKind},
+    route::{
+        FieldDefaults, FieldKind, FieldRouteOptions, MoveMethod, ReturnMethod, RotateDirection,
+        SprinklerKind, SprinklerLocation,
+    },
 };
 
 /// BSS has six hive slots. Slot 6 is the default used by Natro Macro.
@@ -23,6 +27,232 @@ pub const DEFAULT_BASE_SPEED: f64 = 28.0;
 pub const DEFAULT_SENSITIVITY: f64 = 1.0;
 /// Number of bees in the hive, used by Natro's route branch thresholds.
 pub const DEFAULT_HIVE_BEES: u32 = 50;
+
+/// One row of Natro Macro's three-field Gather rotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FieldSlot {
+    pub field: Option<FieldKind>,
+    pub pattern: PatternKind,
+    pub pattern_options: PatternOptions,
+    pub until_mins: u32,
+    pub full_percent: u32,
+    pub return_method: ReturnMethod,
+    pub sprinkler_location: SprinklerLocation,
+    pub sprinkler_distance: u32,
+    pub rotate_direction: RotateDirection,
+    pub rotate_turns: u8,
+    pub drift_comp: bool,
+}
+
+impl FieldSlot {
+    pub fn from_defaults(field: Option<FieldKind>, defaults: FieldDefaults) -> Self {
+        Self {
+            field,
+            pattern: defaults.pattern,
+            pattern_options: defaults.pattern_options,
+            until_mins: defaults.until_mins,
+            full_percent: defaults.full_percent,
+            return_method: defaults.return_method,
+            sprinkler_location: defaults.sprinkler_location,
+            sprinkler_distance: defaults.sprinkler_distance,
+            rotate_direction: defaults.rotate_direction,
+            rotate_turns: defaults.rotate_turns,
+            drift_comp: defaults.drift_comp,
+        }
+    }
+
+    pub fn empty() -> Self {
+        Self::from_defaults(
+            None,
+            FieldDefaults {
+                pattern: PatternKind::Lines,
+                pattern_options: PatternOptions {
+                    size: PatternSize::M,
+                    reps: 3,
+                    facing_corner: false,
+                    invert_fb: false,
+                    invert_lr: false,
+                },
+                until_mins: 15,
+                full_percent: DEFAULT_FULL_PERCENT,
+                return_method: ReturnMethod::Walk,
+                sprinkler_location: SprinklerLocation::Center,
+                sprinkler_distance: 10,
+                rotate_direction: RotateDirection::None,
+                rotate_turns: 1,
+                drift_comp: false,
+            },
+        )
+    }
+
+    pub fn as_defaults(self) -> Option<FieldDefaults> {
+        self.field.map(|_| FieldDefaults {
+            pattern: self.pattern,
+            pattern_options: self.pattern_options,
+            until_mins: self.until_mins,
+            full_percent: self.full_percent,
+            return_method: self.return_method,
+            sprinkler_location: self.sprinkler_location,
+            sprinkler_distance: self.sprinkler_distance,
+            rotate_direction: self.rotate_direction,
+            rotate_turns: self.rotate_turns,
+            drift_comp: self.drift_comp,
+        })
+    }
+
+    pub fn encode(&self) -> String {
+        let field = self
+            .field
+            .map(|field| field.as_str())
+            .unwrap_or("None")
+            .to_owned();
+        [
+            field,
+            self.pattern.as_str().to_owned(),
+            self.pattern_options.size.as_str().to_owned(),
+            self.pattern_options.reps.to_string(),
+            switch(self.pattern_options.facing_corner).to_owned(),
+            switch(self.pattern_options.invert_fb).to_owned(),
+            switch(self.pattern_options.invert_lr).to_owned(),
+            self.until_mins.to_string(),
+            self.full_percent.to_string(),
+            self.return_method.as_str().to_owned(),
+            self.sprinkler_location.as_str().to_owned(),
+            self.sprinkler_distance.to_string(),
+            self.rotate_direction.as_str().to_owned(),
+            self.rotate_turns.to_string(),
+            switch(self.drift_comp).to_owned(),
+        ]
+        .join(",")
+    }
+
+    pub fn decode(raw: &str) -> Result<Self> {
+        let parts: Vec<&str> = raw.split(',').collect();
+        if parts.len() != 15 {
+            return Err(anyhow!("field rotation slot has {} values", parts.len()));
+        }
+        let parse_bool = |raw: &str, name: &str| -> Result<bool> {
+            parse_switch(raw).ok_or_else(|| anyhow!("invalid {name}: {raw}"))
+        };
+        let parse_u32 = |raw: &str, name: &str| -> Result<u32> {
+            raw.parse::<u32>()
+                .map_err(|error| anyhow!("invalid {name}: {error}"))
+        };
+        let field = if parts[0].eq_ignore_ascii_case("none") {
+            None
+        } else {
+            Some(FieldKind::parse(parts[0]).ok_or_else(|| anyhow!("unknown field: {}", parts[0]))?)
+        };
+        let pattern =
+            PatternKind::parse(parts[1]).ok_or_else(|| anyhow!("unknown pattern: {}", parts[1]))?;
+        let size = PatternSize::parse(parts[2])
+            .ok_or_else(|| anyhow!("unknown pattern size: {}", parts[2]))?;
+        let reps = parse_u32(parts[3], "pattern reps")?.clamp(1, 9);
+        let return_method = ReturnMethod::parse(parts[9])
+            .ok_or_else(|| anyhow!("unknown return method: {}", parts[9]))?;
+        let sprinkler_location = SprinklerLocation::parse(parts[10])
+            .ok_or_else(|| anyhow!("unknown sprinkler location: {}", parts[10]))?;
+        let rotate_direction = RotateDirection::parse(parts[12])
+            .ok_or_else(|| anyhow!("unknown rotate direction: {}", parts[12]))?;
+        Ok(Self {
+            field,
+            pattern,
+            pattern_options: PatternOptions {
+                size,
+                reps,
+                facing_corner: parse_bool(parts[4], "facing corner")?,
+                invert_fb: parse_bool(parts[5], "invert F/B")?,
+                invert_lr: parse_bool(parts[6], "invert L/R")?,
+            },
+            until_mins: parse_u32(parts[7], "until mins")?.clamp(1, 9_999),
+            full_percent: parse_u32(parts[8], "full percent")?.clamp(1, 100),
+            return_method,
+            sprinkler_location,
+            sprinkler_distance: parse_u32(parts[11], "sprinkler distance")?.clamp(1, 10),
+            rotate_direction,
+            rotate_turns: u8::try_from(parse_u32(parts[13], "rotate times")?.clamp(1, 4))
+                .unwrap_or(1),
+            drift_comp: parse_bool(parts[14], "drift comp")?,
+        })
+    }
+}
+
+fn encode_rotation(rotation: &[FieldSlot; 3]) -> String {
+    rotation
+        .iter()
+        .map(FieldSlot::encode)
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn decode_rotation(raw: &str) -> Result<[FieldSlot; 3]> {
+    let parts: Vec<&str> = raw.split('|').collect();
+    if parts.len() != 3 {
+        return Err(anyhow!("field rotation needs 3 slots"));
+    }
+    let slots = [
+        FieldSlot::decode(parts[0])?,
+        FieldSlot::decode(parts[1])?,
+        FieldSlot::decode(parts[2])?,
+    ];
+    if slots[0].field.is_none() {
+        return Err(anyhow!("field rotation slot 1 cannot be None"));
+    }
+    Ok(slots)
+}
+
+fn encode_defaults(defaults: &FieldDefaults) -> String {
+    [
+        defaults.pattern.as_str().to_owned(),
+        defaults.pattern_options.size.as_str().to_owned(),
+        defaults.pattern_options.reps.to_string(),
+        switch(defaults.pattern_options.facing_corner).to_owned(),
+        switch(defaults.pattern_options.invert_fb).to_owned(),
+        switch(defaults.pattern_options.invert_lr).to_owned(),
+        defaults.until_mins.to_string(),
+        defaults.full_percent.to_string(),
+        defaults.return_method.as_str().to_owned(),
+        defaults.sprinkler_location.as_str().to_owned(),
+        defaults.sprinkler_distance.to_string(),
+        defaults.rotate_direction.as_str().to_owned(),
+        defaults.rotate_turns.to_string(),
+        switch(defaults.drift_comp).to_owned(),
+    ]
+    .join(",")
+}
+
+fn decode_defaults(raw: &str) -> Result<FieldDefaults> {
+    let slot = FieldSlot::decode(&format!("Sunflower,{raw}"))
+        .map_err(|error| anyhow!("invalid field defaults: {error}"))?;
+    slot.as_defaults()
+        .ok_or_else(|| anyhow!("invalid field defaults"))
+}
+
+fn encode_custom_defaults(defaults: &BTreeMap<FieldKind, FieldDefaults>) -> String {
+    if defaults.is_empty() {
+        return "-".to_owned();
+    }
+    defaults
+        .iter()
+        .map(|(field, values)| format!("{},{}", field.as_str(), encode_defaults(values)))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn decode_custom_defaults(raw: &str) -> Result<BTreeMap<FieldKind, FieldDefaults>> {
+    let mut map = BTreeMap::new();
+    if raw.is_empty() || raw == "-" {
+        return Ok(map);
+    }
+    for entry in raw.split(';') {
+        let (field, values) = entry
+            .split_once(',')
+            .ok_or_else(|| anyhow!("invalid field defaults entry: {entry}"))?;
+        let field = FieldKind::parse(field).ok_or_else(|| anyhow!("unknown field: {field}"))?;
+        map.insert(field, decode_defaults(values)?);
+    }
+    Ok(map)
+}
 
 /// Everything the headless input helper needs to know.
 ///
@@ -61,6 +291,24 @@ pub struct GatherConfig {
     pub ocr_interval_ms: u64,
     /// The backpack counts as full at this percentage of pollen capacity.
     pub full_percent: u32,
+    /// How long to stay in the current field before rotating, in minutes.
+    pub until_mins: u32,
+    /// Sprinkler start location from Natro's `nm_setSprinkler`.
+    pub sprinkler_location: SprinklerLocation,
+    /// Sprinkler distance (1..=10), scaled against the field dimensions.
+    pub sprinkler_distance: u32,
+    /// Camera rotation applied after placing the sprinkler.
+    pub rotate_direction: RotateDirection,
+    /// Number of camera rotation key presses (1..=4).
+    pub rotate_turns: u8,
+    /// Whether field drift compensation runs after a pattern cycle.
+    pub drift_comp: bool,
+    /// Natro Macro's three-field Gather rotation rows.
+    pub rotation: [FieldSlot; 3],
+    /// Active row of `rotation` in the helper process (0..=2).
+    pub current_slot: u8,
+    /// Per-field defaults saved from the Gather page ("Save default" buttons).
+    pub custom_field_defaults: BTreeMap<FieldKind, FieldDefaults>,
     /// Natro Macro planter settings (automatic/manual planters and timer UI).
     pub planter: PlanterConfig,
 }
@@ -73,24 +321,108 @@ impl GatherConfig {
             DEFAULT_BASE_SPEED
         };
         let field = FieldKind::default();
+        let defaults = field.defaults();
+        let slot = FieldSlot::from_defaults(
+            Some(field),
+            FieldDefaults {
+                pattern,
+                ..defaults
+            },
+        );
+        let rotation = [slot, FieldSlot::empty(), FieldSlot::empty()];
         Self {
             account,
             display,
             base_speed,
             sensitivity: DEFAULT_SENSITIVITY,
-            pattern,
-            pattern_options: field.defaults().pattern_options,
+            pattern: slot.pattern,
+            pattern_options: slot.pattern_options,
             field,
             move_method: MoveMethod::default(),
-            return_method: ReturnMethod::default(),
+            return_method: slot.return_method,
             hive_bees: DEFAULT_HIVE_BEES,
             sprinkler: SprinklerKind::default(),
             hive_slot: DEFAULT_HIVE_SLOT,
             ocr_enabled: true,
             ocr_interval_ms: DEFAULT_OCR_INTERVAL_MS,
-            full_percent: DEFAULT_FULL_PERCENT,
+            full_percent: slot.full_percent,
+            until_mins: slot.until_mins,
+            sprinkler_location: slot.sprinkler_location,
+            sprinkler_distance: slot.sprinkler_distance,
+            rotate_direction: slot.rotate_direction,
+            rotate_turns: slot.rotate_turns,
+            drift_comp: slot.drift_comp,
+            rotation,
+            current_slot: 0,
+            custom_field_defaults: BTreeMap::new(),
             planter: PlanterConfig::default(),
         }
+    }
+
+    pub fn field_defaults(&self, field: FieldKind) -> FieldDefaults {
+        self.custom_field_defaults
+            .get(&field)
+            .copied()
+            .unwrap_or_else(|| field.defaults())
+    }
+
+    pub fn route_options(&self) -> FieldRouteOptions {
+        FieldRouteOptions {
+            sprinkler_location: self.sprinkler_location,
+            sprinkler_distance: self.sprinkler_distance,
+            rotate_direction: self.rotate_direction,
+            rotate_turns: self.rotate_turns,
+        }
+    }
+
+    /// Copies one rotation row into the effective gather fields.
+    pub fn apply_slot(&mut self, index: usize) {
+        let index = index % 3;
+        self.current_slot = index as u8;
+        let slot = self.rotation[index];
+        if let Some(field) = slot.field {
+            self.field = field;
+            self.pattern = slot.pattern;
+            self.pattern_options = slot.pattern_options;
+            self.until_mins = slot.until_mins;
+            self.full_percent = slot.full_percent;
+            self.return_method = slot.return_method;
+            self.sprinkler_location = slot.sprinkler_location;
+            self.sprinkler_distance = slot.sprinkler_distance;
+            self.rotate_direction = slot.rotate_direction;
+            self.rotate_turns = slot.rotate_turns;
+            self.drift_comp = slot.drift_comp;
+        }
+    }
+
+    /// Advances to the next non-None field row, wrapping from 3 to 1.
+    pub fn advance_slot(&mut self) -> bool {
+        let current = usize::from(self.current_slot) % 3;
+        for step in 1..=3 {
+            let next = (current + step) % 3;
+            if self.rotation[next].field.is_some() {
+                let changed = next != current;
+                self.apply_slot(next);
+                return changed;
+            }
+        }
+        false
+    }
+
+    fn sync_active_slot(&mut self) {
+        let index = usize::from(self.current_slot) % 3;
+        let slot = &mut self.rotation[index];
+        slot.field = Some(self.field);
+        slot.pattern = self.pattern;
+        slot.pattern_options = self.pattern_options;
+        slot.until_mins = self.until_mins;
+        slot.full_percent = self.full_percent;
+        slot.return_method = self.return_method;
+        slot.sprinkler_location = self.sprinkler_location;
+        slot.sprinkler_distance = self.sprinkler_distance;
+        slot.rotate_direction = self.rotate_direction;
+        slot.rotate_turns = self.rotate_turns;
+        slot.drift_comp = self.drift_comp;
     }
 
     pub fn with_planter(mut self, planter: PlanterConfig) -> Self {
@@ -99,7 +431,15 @@ impl GatherConfig {
     }
 
     pub fn with_field(mut self, field: FieldKind) -> Self {
+        let defaults = self.field_defaults(field);
         self.field = field;
+        self.until_mins = defaults.until_mins;
+        self.sprinkler_location = defaults.sprinkler_location;
+        self.sprinkler_distance = defaults.sprinkler_distance;
+        self.rotate_direction = defaults.rotate_direction;
+        self.rotate_turns = defaults.rotate_turns;
+        self.drift_comp = defaults.drift_comp;
+        self.sync_active_slot();
         self
     }
 
@@ -108,6 +448,22 @@ impl GatherConfig {
             reps: options.reps.clamp(1, 9),
             ..options
         };
+        self.sync_active_slot();
+        self
+    }
+
+    pub fn with_rotation(mut self, rotation: [FieldSlot; 3], current_slot: u8) -> Self {
+        self.rotation = rotation;
+        self.current_slot = current_slot.min(2);
+        self.apply_slot(usize::from(self.current_slot));
+        self
+    }
+
+    pub fn with_custom_field_defaults(
+        mut self,
+        defaults: BTreeMap<FieldKind, FieldDefaults>,
+    ) -> Self {
+        self.custom_field_defaults = defaults;
         self
     }
 
@@ -118,6 +474,7 @@ impl GatherConfig {
 
     pub fn with_return_method(mut self, return_method: ReturnMethod) -> Self {
         self.return_method = return_method;
+        self.sync_active_slot();
         self
     }
 
@@ -149,6 +506,7 @@ impl GatherConfig {
         self.ocr_enabled = enabled;
         self.ocr_interval_ms = interval_ms.clamp(500, 300_000);
         self.full_percent = full_percent.clamp(1, 100);
+        self.sync_active_slot();
         self
     }
 
@@ -283,7 +641,7 @@ impl GatherConfig {
             None => PlanterConfig::default(),
         };
 
-        Ok(Self::new(
+        let mut config = Self::new(
             account,
             get(0, "display")?.to_owned(),
             parse_speed(1, "base speed")?,
@@ -298,7 +656,28 @@ impl GatherConfig {
         .with_hive_bees(hive_bees)
         .with_pattern_options(pattern_options)
         .with_ocr(ocr_enabled, ocr_interval_ms, full_percent)
-        .with_planter(planter))
+        .with_planter(planter);
+        if let Some(raw) = values.get(21) {
+            config.custom_field_defaults = decode_custom_defaults(raw)?;
+        }
+        if let Some(raw) = values.get(20) {
+            config.rotation = decode_rotation(raw)?;
+        }
+        if let Some(raw) = values.get(22) {
+            let slot = raw
+                .parse::<u8>()
+                .map_err(|error| anyhow!("invalid current slot: {error}"))?
+                .min(2);
+            config.current_slot = slot;
+        }
+        if config.rotation[usize::from(config.current_slot) % 3]
+            .field
+            .is_none()
+        {
+            config.current_slot = 0;
+        }
+        config.apply_slot(usize::from(config.current_slot));
+        Ok(config)
     }
 
     /// Command line arguments used to spawn a fresh helper process.
@@ -325,6 +704,9 @@ impl GatherConfig {
             self.account.to_string(),
             self.return_method.as_str().to_owned(),
             self.planter.encode(),
+            encode_rotation(&self.rotation),
+            encode_custom_defaults(&self.custom_field_defaults),
+            self.current_slot.to_string(),
         ]
     }
 
@@ -345,7 +727,7 @@ impl GatherConfig {
     /// Settings as written to `control_path` by the GUI.
     pub fn control_line(&self) -> String {
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             self.base_speed,
             self.pattern.as_str(),
             self.hive_slot,
@@ -364,7 +746,9 @@ impl GatherConfig {
             switch(self.pattern_options.invert_lr),
             self.account,
             self.return_method.as_str(),
-            self.planter.encode()
+            self.planter.encode(),
+            encode_rotation(&self.rotation),
+            encode_custom_defaults(&self.custom_field_defaults)
         )
     }
 
@@ -378,10 +762,37 @@ impl GatherConfig {
         Ok(base.join("beecro").join(format!("settings-{account}.toml")))
     }
 
+    pub fn rotation_state_path(account: u32) -> Option<PathBuf> {
+        Self::settings_path(account)
+            .ok()
+            .map(|path| path.with_file_name(format!("rotation-{account}.slot")))
+    }
+
+    /// Remembers the active Field Rotation row across restarts, like Natro's
+    /// `CurrentFieldNum`.
+    pub fn save_rotation_state(&self) {
+        if let Some(path) = Self::rotation_state_path(self.account) {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(path, self.current_slot.to_string());
+        }
+    }
+
     /// Loads persisted settings; missing or invalid files fall back to defaults.
     pub fn load_settings(account: u32) -> Option<Self> {
         let path = Self::settings_path(account).ok()?;
-        Self::load_settings_file(&path, account)
+        let mut config = Self::load_settings_file(&path, account)?;
+        if let Some(path) = Self::rotation_state_path(account)
+            && let Ok(raw) = fs::read_to_string(path)
+            && let Ok(slot) = raw.trim().parse::<u8>()
+        {
+            let slot = usize::from(slot.min(2));
+            if config.rotation[slot].field.is_some() {
+                config.apply_slot(slot);
+            }
+        }
+        Some(config)
     }
 
     pub fn save_settings(&self, account: u32) -> Result<()> {
@@ -422,7 +833,14 @@ impl GatherConfig {
             Some(raw) => FieldKind::parse(raw)?,
             None => FieldKind::default(),
         };
-        let field_defaults = field.defaults();
+        let custom_field_defaults = match values.get("custom_field_defaults") {
+            Some(raw) => decode_custom_defaults(raw).ok()?,
+            None => BTreeMap::new(),
+        };
+        let field_defaults = custom_field_defaults
+            .get(&field)
+            .copied()
+            .unwrap_or_else(|| field.defaults());
         let pattern = match values.get("pattern") {
             Some(raw) => PatternKind::parse(raw)?,
             None => field_defaults.pattern,
@@ -463,43 +881,78 @@ impl GatherConfig {
             None => PlanterConfig::default(),
         };
 
-        Some(
-            Self::new(
-                account,
-                String::new(),
-                float("base_speed", DEFAULT_BASE_SPEED)?,
-                pattern,
-            )
-            .with_field(field)
-            .with_move_method(move_method)
-            .with_return_method(return_method)
-            .with_hive_bees(u32::try_from(number("hive_bees", DEFAULT_HIVE_BEES as u64)?).ok()?)
-            .with_sprinkler(sprinkler)
-            .with_sensitivity(float("sensitivity", DEFAULT_SENSITIVITY)?)
-            .with_hive_slot(u32::try_from(number("hive_slot", DEFAULT_HIVE_SLOT as u64)?).ok()?)
-            .with_pattern_options(PatternOptions {
-                size: pattern_size,
-                reps: pattern_reps,
-                facing_corner: bool_setting(
-                    "pattern_facing_corner",
-                    field_defaults.pattern_options.facing_corner,
-                )?,
-                invert_fb: bool_setting(
-                    "pattern_invert_fb",
-                    field_defaults.pattern_options.invert_fb,
-                )?,
-                invert_lr: bool_setting(
-                    "pattern_invert_lr",
-                    field_defaults.pattern_options.invert_lr,
-                )?,
-            })
-            .with_ocr(
-                ocr_enabled,
-                number("ocr_interval_ms", DEFAULT_OCR_INTERVAL_MS)?,
-                u32::try_from(number("full_percent", field_defaults.full_percent as u64)?).ok()?,
-            )
-            .with_planter(planter),
+        let mut config = Self::new(
+            account,
+            String::new(),
+            float("base_speed", DEFAULT_BASE_SPEED)?,
+            pattern,
         )
+        .with_field(field)
+        .with_move_method(move_method)
+        .with_return_method(return_method)
+        .with_hive_bees(u32::try_from(number("hive_bees", DEFAULT_HIVE_BEES as u64)?).ok()?)
+        .with_sprinkler(sprinkler)
+        .with_sensitivity(float("sensitivity", DEFAULT_SENSITIVITY)?)
+        .with_hive_slot(u32::try_from(number("hive_slot", DEFAULT_HIVE_SLOT as u64)?).ok()?)
+        .with_pattern_options(PatternOptions {
+            size: pattern_size,
+            reps: pattern_reps,
+            facing_corner: bool_setting(
+                "pattern_facing_corner",
+                field_defaults.pattern_options.facing_corner,
+            )?,
+            invert_fb: bool_setting(
+                "pattern_invert_fb",
+                field_defaults.pattern_options.invert_fb,
+            )?,
+            invert_lr: bool_setting(
+                "pattern_invert_lr",
+                field_defaults.pattern_options.invert_lr,
+            )?,
+        })
+        .with_ocr(
+            ocr_enabled,
+            number("ocr_interval_ms", DEFAULT_OCR_INTERVAL_MS)?,
+            u32::try_from(number("full_percent", field_defaults.full_percent as u64)?).ok()?,
+        )
+        .with_planter(planter)
+        .with_custom_field_defaults(custom_field_defaults);
+        config.until_mins = u32::try_from(number("until_mins", field_defaults.until_mins as u64)?)
+            .ok()?
+            .clamp(1, 9_999);
+        config.sprinkler_location = match values.get("sprinkler_location") {
+            Some(raw) => SprinklerLocation::parse(raw)?,
+            None => field_defaults.sprinkler_location,
+        };
+        config.sprinkler_distance = u32::try_from(number(
+            "sprinkler_distance",
+            field_defaults.sprinkler_distance as u64,
+        )?)
+        .ok()?
+        .clamp(1, 10);
+        config.rotate_direction = match values.get("rotate_direction") {
+            Some(raw) => RotateDirection::parse(raw)?,
+            None => field_defaults.rotate_direction,
+        };
+        config.rotate_turns =
+            u8::try_from(number("rotate_turns", field_defaults.rotate_turns as u64)?.clamp(1, 4))
+                .ok()?;
+        config.drift_comp = bool_setting("drift_comp", field_defaults.drift_comp)?;
+        config.sync_active_slot();
+        if let Some(raw) = values.get("rotation") {
+            config.rotation = decode_rotation(raw).ok()?;
+        }
+        if let Some(raw) = values.get("current_slot") {
+            config.current_slot = raw.parse::<u8>().ok()?.min(2);
+        }
+        if config.rotation[usize::from(config.current_slot) % 3]
+            .field
+            .is_none()
+        {
+            config.current_slot = 0;
+        }
+        config.apply_slot(usize::from(config.current_slot));
+        Some(config)
     }
 
     fn save_settings_file(&self, path: &Path) -> Result<()> {
@@ -529,6 +982,15 @@ impl GatherConfig {
                 "ocr_enabled = {}\n",
                 "ocr_interval_ms = {}\n",
                 "full_percent = {}\n",
+                "until_mins = {}\n",
+                "sprinkler_location = \"{}\"\n",
+                "sprinkler_distance = {}\n",
+                "rotate_direction = \"{}\"\n",
+                "rotate_turns = {}\n",
+                "drift_comp = {}\n",
+                "current_slot = {}\n",
+                "rotation = \"{}\"\n",
+                "custom_field_defaults = \"{}\"\n",
                 "planters = \"{}\"\n",
             ),
             self.base_speed,
@@ -548,6 +1010,15 @@ impl GatherConfig {
             self.ocr_enabled,
             self.ocr_interval_ms,
             self.full_percent,
+            self.until_mins,
+            self.sprinkler_location.as_str(),
+            self.sprinkler_distance,
+            self.rotate_direction.as_str(),
+            self.rotate_turns,
+            self.drift_comp,
+            self.current_slot,
+            encode_rotation(&self.rotation),
+            encode_custom_defaults(&self.custom_field_defaults),
             self.planter.encode(),
         );
         fs::write(&temporary, text)
@@ -658,8 +1129,14 @@ impl GatherConfig {
             Some(raw) => PlanterConfig::decode(raw)?,
             None => self.planter.clone(),
         };
+        let custom_field_defaults = match values.get(20) {
+            Some(raw) => decode_custom_defaults(raw)?,
+            None => self.custom_field_defaults.clone(),
+        };
+        let previous_slot = usize::from(self.current_slot) % 3;
+        let has_rotation = values.get(19).is_some();
 
-        *self = Self::new(
+        let mut next = Self::new(
             account,
             self.display.clone(),
             parse_speed(0, "base speed")?,
@@ -674,7 +1151,23 @@ impl GatherConfig {
         .with_hive_slot(hive_slot)
         .with_pattern_options(pattern_options)
         .with_ocr(ocr_enabled, ocr_interval_ms, full_percent)
-        .with_planter(planter);
+        .with_planter(planter)
+        .with_custom_field_defaults(custom_field_defaults);
+        if let Some(raw) = values.get(19) {
+            next.rotation = decode_rotation(raw)?;
+        }
+        if has_rotation {
+            let mut slot = previous_slot;
+            if next.rotation[slot].field.is_none() {
+                slot = 0;
+            }
+            next.current_slot = slot as u8;
+        } else {
+            next.current_slot = 0;
+            next.sync_active_slot();
+        }
+        next.apply_slot(usize::from(next.current_slot));
+        *self = next;
         Ok(())
     }
 }
@@ -695,11 +1188,14 @@ fn parse_switch(raw: &str) -> Option<bool> {
 mod tests {
     use super::{
         DEFAULT_FULL_PERCENT, DEFAULT_HIVE_BEES, DEFAULT_HIVE_SLOT, DEFAULT_OCR_INTERVAL_MS,
-        DEFAULT_SENSITIVITY, GatherConfig,
+        DEFAULT_SENSITIVITY, FieldSlot, GatherConfig,
     };
     use crate::core::patterns::{PatternKind, PatternOptions, PatternSize};
     use crate::core::planters::{PlanterConfig, PlanterMode};
-    use crate::core::route::{FieldKind, MoveMethod, ReturnMethod, SprinklerKind};
+    use crate::core::route::{
+        FieldKind, MoveMethod, ReturnMethod, RotateDirection, SprinklerKind, SprinklerLocation,
+    };
+    use std::collections::BTreeMap;
 
     fn pattern_options() -> PatternOptions {
         PatternOptions {
@@ -879,5 +1375,132 @@ mod tests {
         std::fs::write(&path, "broken").unwrap();
         assert_eq!(GatherConfig::load_settings_file(&path, 4), None);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn test_rotation() -> (
+        [FieldSlot; 3],
+        BTreeMap<FieldKind, crate::core::route::FieldDefaults>,
+    ) {
+        let mut rose_defaults = FieldKind::Rose.defaults();
+        rose_defaults.until_mins = 7;
+        rose_defaults.return_method = ReturnMethod::Reset;
+        rose_defaults.sprinkler_location = SprinklerLocation::Upper;
+        rose_defaults.sprinkler_distance = 3;
+        rose_defaults.rotate_direction = RotateDirection::Left;
+        rose_defaults.rotate_turns = 3;
+        rose_defaults.drift_comp = true;
+        rose_defaults.pattern_options.invert_fb = true;
+        let mut custom = BTreeMap::new();
+        custom.insert(FieldKind::Rose, rose_defaults);
+
+        let mut first =
+            FieldSlot::from_defaults(Some(FieldKind::PineTree), FieldKind::PineTree.defaults());
+        first.pattern = PatternKind::Fork;
+        first.until_mins = 20;
+        first.full_percent = 90;
+        first.sprinkler_location = SprinklerLocation::LowerLeft;
+        first.sprinkler_distance = 7;
+        first.rotate_direction = RotateDirection::Right;
+        first.rotate_turns = 2;
+        first.drift_comp = true;
+
+        let second = FieldSlot::from_defaults(Some(FieldKind::Rose), rose_defaults);
+        let mut third = FieldSlot::empty();
+        third.field = Some(FieldKind::Bamboo);
+        third.until_mins = 5;
+        ([first, second, third], custom)
+    }
+
+    #[test]
+    fn field_rotation_round_trips_and_skips_none_slots() {
+        let (rotation, custom) = test_rotation();
+        let mut config = GatherConfig::new(3, "wayland-1".into(), 28.0, PatternKind::Snake)
+            .with_rotation(rotation, 0)
+            .with_custom_field_defaults(custom.clone());
+        assert_eq!(config.field, FieldKind::PineTree);
+        assert_eq!(config.until_mins, 20);
+        assert_eq!(config.sprinkler_location, SprinklerLocation::LowerLeft);
+        assert_eq!(
+            config.field_defaults(FieldKind::Rose),
+            custom[&FieldKind::Rose]
+        );
+
+        assert!(config.advance_slot());
+        assert_eq!(config.current_slot, 1);
+        assert_eq!(config.field, FieldKind::Rose);
+        assert_eq!(config.return_method, ReturnMethod::Reset);
+        assert_eq!(config.rotate_turns, 3);
+        assert!(config.drift_comp);
+
+        assert!(config.advance_slot());
+        assert_eq!(config.current_slot, 2);
+        assert_eq!(config.field, FieldKind::Bamboo);
+        assert_eq!(config.until_mins, 5);
+
+        assert!(config.advance_slot());
+        assert_eq!(config.current_slot, 0);
+        assert_eq!(config.field, FieldKind::PineTree);
+
+        let mut with_none = GatherConfig::new(3, "wayland-1".into(), 28.0, PatternKind::Snake)
+            .with_rotation([rotation[0], FieldSlot::empty(), rotation[2]], 0);
+        assert!(with_none.advance_slot());
+        assert_eq!(with_none.current_slot, 2);
+        assert_eq!(with_none.field, FieldKind::Bamboo);
+        assert!(with_none.advance_slot());
+        assert_eq!(with_none.current_slot, 0);
+
+        let mut singleton = GatherConfig::new(3, "wayland-1".into(), 28.0, PatternKind::Snake);
+        assert!(!singleton.advance_slot());
+        assert_eq!(singleton.current_slot, 0);
+    }
+
+    #[test]
+    fn rotation_and_custom_defaults_round_trip_all_formats() {
+        let (rotation, custom) = test_rotation();
+        let mut rotation_with_none = rotation;
+        rotation_with_none[1] = FieldSlot::empty();
+        let original = GatherConfig::new(5, String::new(), 32.2, PatternKind::Fork)
+            .with_move_method(MoveMethod::Walk)
+            .with_hive_bees(30)
+            .with_sprinkler(SprinklerKind::Golden)
+            .with_hive_slot(2)
+            .with_ocr(false, 7_000, 95)
+            .with_custom_field_defaults(custom.clone())
+            .with_rotation(rotation_with_none, 2);
+
+        let args = original.cli_args();
+        let parsed = GatherConfig::from_helper_values(&args[1..]).unwrap();
+        assert_eq!(parsed, original);
+
+        let mut updated = GatherConfig::new(1, String::new(), 28.0, PatternKind::Snake);
+        updated.current_slot = 2;
+        updated.apply_control(&original.control_line()).unwrap();
+        assert_eq!(updated, original);
+
+        let path = std::env::temp_dir().join(format!(
+            "beecro-rotation-test-{}/settings.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        original.save_settings_file(&path).unwrap();
+        assert_eq!(GatherConfig::load_settings_file(&path, 5), Some(original));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn rotated_slot_round_trips_through_clipboard_token() {
+        let (rotation, _) = test_rotation();
+        for slot in rotation {
+            assert_eq!(FieldSlot::decode(&slot.encode()).unwrap(), slot);
+        }
+        assert!(
+            FieldSlot::decode(
+                "Sunflower,Lines,M,3,off,off,off,10,95,Walk,Center,10,None,1,off,extra"
+            )
+            .is_err()
+        );
+        let mut none = FieldSlot::empty();
+        none.field = Some(FieldKind::Clover);
+        assert_eq!(FieldSlot::decode(&none.encode()).unwrap(), none);
     }
 }

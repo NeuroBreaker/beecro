@@ -22,7 +22,9 @@ use super::ocr::{self, Pollen};
 use super::patterns::{PatternIter, PatternKind, PatternOptions, Step};
 use super::planter_actions::{PlanterTick, run_planter_tick};
 use super::planters::{PlanterMode, PlanterState};
-use super::route::{self, FieldKind, ReturnMethod, TravelAction};
+use super::route::{
+    self, FieldKind, ReturnMethod, RotateDirection, SprinklerLocation, TravelAction,
+};
 use super::wayland::{InputBackend, TapKey};
 use crate::{log_info, log_warn};
 
@@ -140,6 +142,8 @@ pub fn run(config: GatherConfig) -> Result<()> {
     // Both a fresh Start and Start after Stop respawn and travel to the
     // selected field before running the pattern.
     let mut pending_transition = Some(TransitionKind::StartAtField);
+    let mut pending_rotate_field = false;
+    let mut field_started = Instant::now();
 
     announce(&config);
 
@@ -154,20 +158,16 @@ pub fn run(config: GatherConfig) -> Result<()> {
 
         if start_requested.swap(false, Ordering::Relaxed) {
             let reset_requested = reset_route.swap(false, Ordering::Relaxed);
-            let previous_field = config.field;
-            let previous_pattern = config.pattern;
-            let previous_pattern_options = config.pattern_options;
-            let previous_full_percent = config.full_percent;
+            let previous_effective = UserGatherSettings::from_config(&config);
             let previous_user = user_gather.clone();
             let rebuild = apply_control_file(&control_path, &mut config, reset_requested);
-            user_gather = UserGatherSettings::from_config(&config);
-            let user_route_changed = user_gather.field != previous_user.field
-                || user_gather.pattern != previous_user.pattern
-                || user_gather.pattern_options != previous_user.pattern_options
-                || user_gather.full_percent != previous_user.full_percent;
+            let next_user = UserGatherSettings::from_config(&config);
+            let user_route_changed = next_user != previous_user;
             if reset_requested || user_route_changed {
                 pending_transition = Some(TransitionKind::StartAtField);
+                pending_rotate_field = false;
                 ocr_armed = true;
+                user_gather = next_user;
                 let _ = apply_manual_gather_override(
                     &mut config,
                     &mut planter_state,
@@ -177,11 +177,20 @@ pub fn run(config: GatherConfig) -> Result<()> {
             } else if pending_transition.is_none() {
                 // Pause/Resume keeps the effective (possibly manual-planter
                 // overridden) field and pattern from the paused cycle.
-                config.field = previous_field;
-                config.pattern = previous_pattern;
-                config.pattern_options = previous_pattern_options;
-                config.full_percent = previous_full_percent;
+                config.field = previous_effective.field;
+                config.pattern = previous_effective.pattern;
+                config.pattern_options = previous_effective.pattern_options;
+                config.full_percent = previous_effective.full_percent;
+                config.until_mins = previous_effective.until_mins;
+                config.return_method = previous_effective.return_method;
+                config.sprinkler_location = previous_effective.sprinkler_location;
+                config.sprinkler_distance = previous_effective.sprinkler_distance;
+                config.rotate_direction = previous_effective.rotate_direction;
+                config.rotate_turns = previous_effective.rotate_turns;
+                config.drift_comp = previous_effective.drift_comp;
+                user_gather = next_user;
             } else {
+                user_gather = next_user;
                 let _ = apply_manual_gather_override(
                     &mut config,
                     &mut planter_state,
@@ -195,6 +204,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
             ocr.configure(&config);
             speed.configure(config.base_speed);
             speed.set_active(true);
+            field_started = Instant::now();
         }
 
         // A full backpack starts the return + travel sequence, and Pause in
@@ -203,19 +213,26 @@ pub fn run(config: GatherConfig) -> Result<()> {
         if let Some(kind) = pending_transition {
             resume_step = None;
             ocr.deactivate();
+            let rotated = pending_rotate_field;
             match run_transition(
                 &mut input,
                 &mut ocr,
                 &mut ocr_armed,
-                &config,
+                &mut config,
                 &speed,
                 &stop,
                 &idle,
                 kind,
+                rotated,
             )? {
                 TransitionResult::Completed => {
                     pending_transition = None;
+                    pending_rotate_field = false;
+                    if rotated {
+                        user_gather = UserGatherSettings::from_config(&config);
+                    }
                     reset_gather_route(&config, &mut pattern_iter);
+                    ocr.configure(&config);
                     resume_step = None;
                     match run_planter_boundary(
                         &mut input,
@@ -247,6 +264,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
                         ocr.activate();
                     }
                     input.hold_left_button()?;
+                    field_started = Instant::now();
                     log_info!(
                         config.account,
                         "arrived at {}; gathering route reset",
@@ -262,6 +280,10 @@ pub fn run(config: GatherConfig) -> Result<()> {
                     // respawn on the next Start so the character never ends up
                     // halfway along a route.
                     pending_transition = Some(TransitionKind::StartAtField);
+                    pending_rotate_field = false;
+                    if rotated {
+                        user_gather = UserGatherSettings::from_config(&config);
+                    }
                     continue;
                 }
             }
@@ -281,17 +303,28 @@ pub fn run(config: GatherConfig) -> Result<()> {
             ocr.activate();
         }
 
+        if time_limit_reached(&config, field_started) {
+            log_time_limit(&config);
+            ocr.deactivate();
+            input.release_all()?;
+            pending_transition = Some(TransitionKind::FieldDone);
+            pending_rotate_field = true;
+            continue;
+        }
+
         if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
             log_full_backpack(config.account, pollen, config.field, config.return_method);
             ocr.deactivate();
             input.release_all()?;
             pending_transition = Some(TransitionKind::BackpackFull);
+            pending_rotate_field = true;
             continue;
         }
 
         let mut step = next_step(&mut resume_step, &mut pattern_iter);
         if let Some(wait) = step.wait {
             let mut full_pollen = None;
+            let mut time_up = false;
             let remaining_wait = {
                 let mut poll = || {
                     if stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed) {
@@ -299,6 +332,10 @@ pub fn run(config: GatherConfig) -> Result<()> {
                     }
                     if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
                         full_pollen = Some(pollen);
+                        return true;
+                    }
+                    if time_limit_reached(&config, field_started) {
+                        time_up = true;
                         return true;
                     }
                     false
@@ -310,6 +347,15 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 ocr.deactivate();
                 input.release_all()?;
                 pending_transition = Some(TransitionKind::BackpackFull);
+                pending_rotate_field = true;
+                continue;
+            }
+            if time_up {
+                log_time_limit(&config);
+                ocr.deactivate();
+                input.release_all()?;
+                pending_transition = Some(TransitionKind::FieldDone);
+                pending_rotate_field = true;
                 continue;
             }
             if !remaining_wait.is_zero() {
@@ -368,6 +414,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
         let keycodes = input.keycodes(step.keys);
 
         let mut full_pollen = None;
+        let mut time_up = false;
         let remaining = {
             let mut poll = || {
                 if stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed) {
@@ -375,6 +422,10 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 }
                 if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
                     full_pollen = Some(pollen);
+                    return true;
+                }
+                if time_limit_reached(&config, field_started) {
+                    time_up = true;
                     return true;
                 }
                 false
@@ -392,13 +443,22 @@ pub fn run(config: GatherConfig) -> Result<()> {
             ocr.deactivate();
             input.release_all()?;
             pending_transition = Some(TransitionKind::BackpackFull);
+            pending_rotate_field = true;
+            continue;
+        }
+        if time_up {
+            log_time_limit(&config);
+            ocr.deactivate();
+            input.release_all()?;
+            pending_transition = Some(TransitionKind::FieldDone);
+            pending_rotate_field = true;
             continue;
         }
         if remaining > 0.0 {
             step.tiles = remaining;
             resume_step = Some(step);
         } else if pattern_iter.take_cycle_finished() {
-            if config.pattern != PatternKind::Stationary {
+            if config.pattern != PatternKind::Stationary && config.drift_comp {
                 drift_compensate(&mut input, &config, &stop, &idle)?;
             }
             if stop.load(Ordering::Relaxed) {
@@ -476,12 +536,19 @@ fn announce(config: &GatherConfig) {
     );
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct UserGatherSettings {
     field: FieldKind,
     pattern: PatternKind,
     pattern_options: PatternOptions,
     full_percent: u32,
+    until_mins: u32,
+    return_method: ReturnMethod,
+    sprinkler_location: SprinklerLocation,
+    sprinkler_distance: u32,
+    rotate_direction: RotateDirection,
+    rotate_turns: u8,
+    drift_comp: bool,
 }
 
 impl UserGatherSettings {
@@ -491,8 +558,29 @@ impl UserGatherSettings {
             pattern: config.pattern,
             pattern_options: config.pattern_options,
             full_percent: config.full_percent,
+            until_mins: config.until_mins,
+            return_method: config.return_method,
+            sprinkler_location: config.sprinkler_location,
+            sprinkler_distance: config.sprinkler_distance,
+            rotate_direction: config.rotate_direction,
+            rotate_turns: config.rotate_turns,
+            drift_comp: config.drift_comp,
         }
     }
+}
+
+fn time_limit_reached(config: &GatherConfig, field_started: Instant) -> bool {
+    config.until_mins > 0
+        && field_started.elapsed() >= Duration::from_secs(u64::from(config.until_mins) * 60)
+}
+
+fn log_time_limit(config: &GatherConfig) {
+    log_info!(
+        config.account,
+        "time limit reached after {} min in {}; rotating field",
+        config.until_mins,
+        config.field.label()
+    );
 }
 
 enum PlanterBoundary {
@@ -622,6 +710,13 @@ fn apply_manual_gather_override(
     let mut pattern = user.pattern;
     let mut pattern_options = user.pattern_options;
     let mut full_percent = user.full_percent;
+    let mut until_mins = user.until_mins;
+    let mut return_method = user.return_method;
+    let mut sprinkler_location = user.sprinkler_location;
+    let mut sprinkler_distance = user.sprinkler_distance;
+    let mut rotate_direction = user.rotate_direction;
+    let mut rotate_turns = user.rotate_turns;
+    let mut drift_comp = user.drift_comp;
     if let Some((slot, target_field)) = manual_gather_target(config, state) {
         if advance {
             state.last_planter_gather_slot = (slot + 1) as u32;
@@ -632,21 +727,42 @@ fn apply_manual_gather_override(
                 );
             }
         }
-        let defaults = target_field.defaults();
+        let defaults = config.field_defaults(target_field);
         field = target_field;
         pattern = defaults.pattern;
         pattern_options = defaults.pattern_options;
         full_percent = defaults.full_percent;
+        until_mins = defaults.until_mins;
+        return_method = defaults.return_method;
+        sprinkler_location = defaults.sprinkler_location;
+        sprinkler_distance = defaults.sprinkler_distance;
+        rotate_direction = defaults.rotate_direction;
+        rotate_turns = defaults.rotate_turns;
+        drift_comp = defaults.drift_comp;
     }
     let changed = config.field != field
         || config.pattern != pattern
         || config.pattern_options != pattern_options
-        || config.full_percent != full_percent;
+        || config.full_percent != full_percent
+        || config.until_mins != until_mins
+        || config.return_method != return_method
+        || config.sprinkler_location != sprinkler_location
+        || config.sprinkler_distance != sprinkler_distance
+        || config.rotate_direction != rotate_direction
+        || config.rotate_turns != rotate_turns
+        || config.drift_comp != drift_comp;
     if changed {
         config.field = field;
         config.pattern = pattern;
         config.pattern_options = pattern_options;
         config.full_percent = full_percent;
+        config.until_mins = until_mins;
+        config.return_method = return_method;
+        config.sprinkler_location = sprinkler_location;
+        config.sprinkler_distance = sprinkler_distance;
+        config.rotate_direction = rotate_direction;
+        config.rotate_turns = rotate_turns;
+        config.drift_comp = drift_comp;
     }
     changed
 }
@@ -702,6 +818,7 @@ fn log_full_backpack(
 enum TransitionKind {
     StartAtField,
     BackpackFull,
+    FieldDone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1058,7 +1175,10 @@ fn run_to_cannon(
 }
 
 fn uses_walk_return(kind: TransitionKind, return_method: ReturnMethod) -> bool {
-    kind == TransitionKind::BackpackFull && return_method == ReturnMethod::Walk
+    matches!(
+        kind,
+        TransitionKind::BackpackFull | TransitionKind::FieldDone
+    ) && return_method == ReturnMethod::Walk
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1066,11 +1186,12 @@ fn run_transition(
     input: &mut InputBackend,
     ocr: &mut OcrMonitor,
     ocr_armed: &mut bool,
-    config: &GatherConfig,
+    config: &mut GatherConfig,
     speed: &SpeedMonitor,
     stop: &AtomicBool,
     idle: &AtomicBool,
     kind: TransitionKind,
+    rotate_field: bool,
 ) -> Result<TransitionResult> {
     let interrupted = || stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed);
     input.release_all()?;
@@ -1078,14 +1199,28 @@ fn run_transition(
         return Ok(TransitionResult::Interrupted);
     }
 
-    let actions = if uses_walk_return(kind, config.return_method) {
+    let from_field = config.field;
+    let from_options = config.route_options();
+    let from_return_method = config.return_method;
+    if rotate_field {
+        config.advance_slot();
+        config.save_rotation_state();
+        ocr.configure(config);
+    }
+    let to_field = config.field;
+    let to_options = config.route_options();
+
+    let actions = if uses_walk_return(kind, from_return_method) {
         route::walk_return_to_field(
-            config.field,
+            from_field,
+            to_field,
             config.hive_slot,
             config.hive_bees,
             config.sprinkler,
             config.move_method,
             config.base_speed,
+            from_options,
+            to_options,
         )
     } else {
         for (key, after) in [
@@ -1107,11 +1242,12 @@ fn run_transition(
         }
 
         route::respawn_to_field(
-            config.field,
+            to_field,
             config.hive_slot,
             config.sprinkler,
             config.move_method,
             config.base_speed,
+            to_options,
         )
     };
     if !execute_actions(input, ocr, ocr_armed, config, speed, actions, &interrupted)? {

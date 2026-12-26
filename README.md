@@ -19,8 +19,9 @@ crash the game.
 
 Multiple accounts can run at the same time. The **Account** selector at the top
 of the window switches between six account pages. Each account has its own
-individual settings (field, move method, return method, hive bees, sprinkler,
-pattern and its size/repetition/invert options, hive slot, OCR options,
+individual settings (three-row field rotation with its pattern options, Until
+Mins/Pack%, To Hive By, Rotate Camera, Sprinkler location/distance and Drift
+Comp, plus move method, hive bees, sprinkler type, hive slot, OCR options,
 sensitivity and base speed), its own **Connect** nested compositor/game instance
 and its own
 gather helper, so they can be started, paused and stopped independently. Each
@@ -52,23 +53,30 @@ Available patterns:
 - **e_lol** — alternating horizontal/vertical sweeps with diagonal spacing.
 - **Stationary** — repeats Natro Macro's 10-second `Sleep 10000` in place.
 
-Each pattern exposes Natro Macro's options on the Gather page: **Pattern size**
-(`XS` = 0.25, `S` = 0.5, `M` = 1, `L` = 1.5, `XL` = 2), **Pattern reps**
-(1–9), **Facing corner**, **Invert F/B** and **Invert L/R**. The options match
-the formulas in Natro's `patterns/*.ahk`; `Facing corner` adds Fork's initial
-forward step and e_lol's longer diagonal step. Selecting a **Field** applies
-Natro Macro's `FieldDefault` values for that field: pattern, size, repetitions,
-invert F/B, invert L/R and the full-backpack percentage (95%). The default
-field is Sunflower (CornerXSnake, size M, 4 reps, Invert L/R on); Clover,
-Stump and Cactus default to Stationary, size S, 1 rep. The **Reset field
-defaults** button restores these values for the selected field. Pattern legs are
-executed unconstrained in sequence from wherever the travel route leaves the
-character, as in Natro Macro, without clipping or mirroring them to a field
-rectangle.
+Each of the three **Field Rotation** rows on the Gather page exposes Natro
+Macro's per-field options: **Field** (rows 2 and 3 may be **None**), **Pattern
+shape**, **Size** (`XS` = 0.25, `S` = 0.5, `M` = 1, `L` = 1.5, `XL` = 2),
+**Reps** (1–9), **Invert F/B**, **Invert L/R**, **Facing corner** (beecro's
+Fork/e_lol option), **Rotate Camera** direction/turns (None/Left/Right, 1–4),
+**Until Mins/Pack%**, **To Hive By** (Walk/Reset), **Sprinkler Location**
+(Center, Upper Left, Upper, Upper Right, Right, Lower Right, Lower, Lower Left,
+Left) and **Distance** (1–10), plus **Drift Comp**. The options match the
+formulas in Natro's `patterns/*.ahk` and `nm_GoGather`; `Facing corner` adds
+Fork's initial forward step and e_lol's longer diagonal step. Selecting a
+**Field** applies Natro Macro's `FieldDefault` values for that field, or the
+values saved with that row's **Save** button; **Reset** restores Natro's
+built-in defaults for that field. **Copy**/**Paste** move a row through the
+system clipboard. The default field is Sunflower (CornerXSnake, size M, 4 reps,
+Invert L/R on); Clover, Stump and Cactus default to Stationary, size S, 1 rep.
+Pattern legs are executed unconstrained in sequence from wherever the travel
+route leaves the character, as in Natro Macro, without clipping or mirroring
+them to a field rectangle.
 
 On the **Settings** page enter your **Base BSS speed (studs/s)** — the BSS
-Settings movement speed without temporary buffs (default 28) — and your
-**Roblox sensitivity** (`MouseSensitivity`, 1 = game default). Higher
+Settings movement speed without temporary buffs (default 28) — your
+**Roblox sensitivity** (`MouseSensitivity`, 1 = game default), **Hive slot**
+(1–6), **Hive bees** (0–50), and the **Detect full backpack (OCR)** /
+**OCR every (ms)** options. Higher
 sensitivity shortens the camera-key hold used for route turns proportionally,
 so the same `Comma`/`Period` rotation lands at the same angle. Every 200 ms the
 helper reads the buff bar with `grim` and applies Natro Macro's speed
@@ -76,20 +84,21 @@ correction to Haste stacks, Coconut Haste, Bear Morph, Haste+, Oil and Super
 Smoothie, so walking time adapts when buffs appear or expire. Fork and SuperCat
 use Natro's `Walk` haste caps (99 for Fork's straight strokes and 10 for
 SuperCat's forward/back strokes), so Haste does not speed those capped legs.
-After placing the sprinkler at the field's Natro location, the helper applies
-that field's default camera rotation. After every full pattern cycle it also
-runs Natro's field drift compensation, locating the Supreme saturator's
-neon-blue marker and walking back toward it when it leaves the central camera
-box. The buff-bar and drift detection expect a 1920-wide BSS HUD (Display
-Scale 100%) and Shift Lock off.
+After placing the sprinkler at the row's **Sprinkler Location** and
+**Distance**, the helper applies the row's **Rotate Camera** direction and
+turns. When **Drift Comp** is enabled, after every full pattern cycle it runs
+Natro's field drift compensation, locating the Supreme saturator's neon-blue
+marker and walking back toward it when it leaves the central camera box. The
+buff-bar and drift detection expect a 1920-wide BSS HUD (Display Scale 100%)
+and Shift Lock off.
 
 The left mouse button is held while gathering.
 
 ## Field selection and travel routes
 
-Select the farm **Field** and **Move method** on the Gather page. Beecro uses
-Natro Macro's `paths/gtf-*.ahk` routes adapted to distance-based movement and
-live speed:
+Select the farm **Field** rows and **Move method** on the Gather page. Beecro
+uses Natro Macro's `paths/gtf-*.ahk` routes adapted to distance-based movement
+and live speed:
 
 - **Bamboo**, **Blue Flower**, **Cactus**, **Clover**, **Mountain Top**,
   **Pine Tree**, **Pineapple**, **Pumpkin**, **Rose**, **Spider**,
@@ -106,14 +115,16 @@ below 25 bees). Travel uses the default post-respawn camera direction and
 Shift Lock off, like the rest of the macro. Changing the field, move method or
 hive bees before **Start** makes the helper respawn and follow the new route.
 
-**To hive by** selects what happens when the backpack is full: **Walk**
-(default, Natro Macro's `FieldReturnType`) follows Natro's `paths/wf-*.ahk`
-route on foot back to the hive, while **Reset** respawns there directly. The
-`wf` routes include the same portal, glider, yellow-cannon, `HiveBees`
-(Stump/Pineapple below 12 bees, Pine Tree below 25 bees) and `MoveMethod`
-branches as Natro; before walking back the helper undoes the field camera
-rotation, matching Natro's gather exit. After converting at the hive, the
-helper travels to the selected field again.
+**To Hive By** selects what happens when a field session ends (backpack full,
+**Pack%**, or **Until Mins**): **Walk** (default, Natro Macro's
+`FieldReturnType`) follows Natro's `paths/wf-*.ahk` route on foot back to the
+hive, while **Reset** respawns there directly. The `wf` routes include the same
+portal, glider, yellow-cannon, `HiveBees` (Stump/Pineapple below 12 bees, Pine
+Tree below 25 bees) and `MoveMethod` branches as Natro; before walking back the
+helper undoes the field camera rotation, matching Natro's gather exit. After
+converting at the hive, the helper advances to the next non-**None** Field
+Rotation row (1 → 2 → 3 → 1), travels there and uses that row's pattern,
+sprinkler, camera rotation, pack/time limits and return method.
 
 Natro Macro's `paths/gtp-*.ahk` (hive to planter) routes are executed by the
 planter workflow described below: before each planter action the helper
@@ -154,26 +165,32 @@ search-around (`nm_searchForE`), planter progress-bar detection and timer
 estimate formulas as Natro Macro. These checks expect the same 1920-wide BSS
 HUD at Display Scale 100% as the rest of the macro and require `grim`.
 
-The timer panel at the top of the page shows the remaining time/status of the
-three planter slots and provides Natro's **Ready**, **-1HR**, **+1HR** and
-**Add/Clear** actions. **Add** opens a dialog for the field, planter and
-harvest delay; state is stored per account under
-`$XDG_CONFIG_HOME/beecro/planters-<account>.state` (or
-`~/.config/beecro/planters-<account>.state`) so the timer UI and the live
-helper see the same values.
+The main window mirrors Natro Macro's tab layout: **Gather**, **Collect/Kill**
+(with Collect/Kill sub-tabs), **Boost**, **Quests**, **Planters**, **Status**,
+**Settings**, **Misc** and **Credits**. The not-yet-ported tabs are present as
+placeholders so the structure matches Natro while the remaining features are
+ported.
 
-The **Blender & Wind Shrine Timers** panel below it ports Natro's three Blender
-slots and two Wind Shrine slots. Each row shows the selected item, timer and
-repeat count and provides **Ready**, **-1**, **+1** and **Add/Clear** actions
-with Natro's item, amount and finite/infinite repeat dialog. Its state is
-stored per account in
+Blender slots are configured on **Collect/Kill → Collect**, and Wind Shrine
+slots on **Boost**, exactly as in Natro Macro. **Planters** has the **Show
+Timers (F5)** button, which toggles Natro's separate timer window (also
+available with **F5** for the active account). The timer window shows the
+remaining time/status of the three planter slots, the three Blender slots and
+the two Wind Shrine slots, plus placeholders for Natro's monster timers and
+honey stats. Planter rows provide **Ready**, **-1HR**, **+1HR** and
+**Add/Clear**; Blender/Shrine rows provide **Ready**, **-1**, **+1** and
+**Add/Clear** with Natro's item, amount and finite/infinite repeat dialog.
+Planter state is stored per account under
+`$XDG_CONFIG_HOME/beecro/planters-<account>.state` (or
+`~/.config/beecro/planters-<account>.state`) and Blender/Shrine state under
 `$XDG_CONFIG_HOME/beecro/blender_shrine-<account>.state` (or
-`~/.config/beecro/blender_shrine-<account>.state`). When the helper reaches a
-pattern cycle boundary it checks due Blender and Wind Shrine timers, travels
-with Natro's `gtc-blender`/`gtc-WindShrine` routes, and performs the same
-Blender crafting/donation interaction and Shrine loot sweep as Natro before
-returning to the gather field. The rest of Natro's separate timer submacro
-(monsters, status and the other collect tasks) is outside this slice.
+`~/.config/beecro/blender_shrine-<account>.state`), so the timer UI and the
+live helper see the same values. When the helper reaches a pattern cycle
+boundary it checks due Blender and Wind Shrine timers, travels with Natro's
+`gtc-blender`/`gtc-WindShrine` routes, and performs the same Blender
+crafting/donation interaction and Shrine loot sweep as Natro before returning
+to the gather field. The rest of Natro's separate timer submacro (monsters,
+status and the other collect tasks) is outside this slice.
 
 ## Sprinklers
 
@@ -201,14 +218,17 @@ this feature; `grim` is also used to detect the cannon prompt on Cannon
 routes. If OCR fails, gathering continues and the helper logs a throttled
 warning instead of crashing.
 
-**Detect full backpack (OCR)** enables the check. **OCR every (ms)** controls
-how often the screen is read and **Full at (%)** is the fill level that
-triggers the reset; **Hive slot** (1–6) tells the travel route which hive slot
-belongs to the character. A higher **Full at (%)** triggers later (100 means
-literally full). OCR runs in a background thread so it never blocks or changes
-the timing of movement keys.
+On the **Settings** page, **Detect full backpack (OCR)** enables the check and
+**OCR every (ms)** controls how often the screen is read; **Hive slot** (1–6)
+tells the travel route which hive slot belongs to the character. On the Gather
+page each row's **Pack%** is the fill level that triggers the field change. A
+higher **Pack%** triggers later (100
+means literally full). Each row's **Until Mins** is also a time limit: when it
+expires the helper ends the field session the same way as a full backpack.
+OCR runs in a background thread so it never blocks or changes the timing of
+movement keys.
 
-When the backpack reaches the threshold, the helper:
+When the backpack reaches the threshold or the time limit expires, the helper:
 
 1. stops the current pattern leg and releases all movement keys and the left
    mouse button;
@@ -224,9 +244,9 @@ When the backpack reaches the threshold, the helper:
    (checking at least once per second, bounded to 120 s so a missing reading
    cannot block travel); with OCR disabled it pauses briefly instead;
 4. walks forward 5 tiles and right `9.2 × HiveSlot − 4` tiles from the hive to
-   the ramp, then follows the selected field's Natro route (Cannon branch when
-   **Move method** is Cannon, walking branch when it is Walk, or the field's
-   walking-only path where Natro has no Cannon branch);
+   the ramp, then follows the next Field Rotation row's Natro route (Cannon
+   branch when **Move method** is Cannon, walking branch when it is Walk, or
+   the field's walking-only path where Natro has no Cannon branch);
 5. places the selected sprinkler (if any) with the same jump/placement sequence
    as on the initial Start;
 6. re-presses the left mouse button, resets the pattern iterator and continues
@@ -257,14 +277,16 @@ Wayland session:
 1. Pick an **Account** page, then press **Connect** to start its nested
    compositor and game. Repeat for other accounts to run them simultaneously.
 2. On the **Settings** page enter that account's base BSS movement speed
-   (without temporary buffs) and Roblox sensitivity. On the Gather page choose
-   the farm **Field**, **Move method**, **To hive by** and **Sprinkler**, and
-   adjust **Hive bees**, **Pattern**, **Pattern size**, **Pattern reps**,
-   **Facing corner**, **Invert F/B**, **Invert L/R**, **Hive slot** and the OCR
-   options. On the **Planters** page choose Off/Automatic/Manual, configure
-   priorities, allowed planters/fields and manual cycles, and use the timer
-   panels (planters, Blender and Wind Shrine) as needed. Keys follow one
-   another without any idle delay.
+   (without temporary buffs), Roblox sensitivity, **Hive slot**, **Hive bees**
+   and OCR options. On the Gather page fill the three **Field Rotation** rows
+   (field, pattern shape/size/reps/invert, Until Mins/Pack%, To Hive By, Rotate
+   Camera, Sprinkler Location/Distance, Drift Comp; slots 2–3 may be None) and
+   choose **Move method** and **Sprinkler type**. Configure
+   Blender on **Collect/Kill → Collect** and Wind Shrine on **Boost**. On the
+   **Planters** page choose Off/Automatic/Manual, configure priorities, allowed
+   planters/fields and manual cycles. Use **Show Timers (F5)** for the
+   planter/Blender/Wind Shrine timer window. Keys follow one another without any
+   idle delay.
 3. Press **Start** to respawn, travel to the selected field and begin gathering;
    use **Pause** or **Stop** to release the input. **Pause** keeps the current
    route position, while **Stop** resets it and makes the next **Start**
@@ -279,7 +301,7 @@ beecro --gather <WAYLAND_DISPLAY> <base_speed> <pattern> \
        [hive_slot] [ocr_interval_ms] [full_percent] [on|off] [field] [sprinkler] \
        [sensitivity] [move_method] [hive_bees] [pattern_size] [pattern_reps] \
        [facing_corner] [invert_fb] [invert_lr] [account] [return_method] \
-       [planter_settings]
+       [planter_settings] [rotation] [field_defaults] [current_slot]
 ```
 
 For example, `beecro --gather wayland-1 32.2 Snake 6 5000 100 off
@@ -299,9 +321,13 @@ pattern options are `on`/`off` switches; omitted pattern options use the
 selected field's `FieldDefault` (Sunflower defaults: size `M`, 4 reps,
 Invert L/R `on`, Invert F/B and Facing corner `off`); the optional `account`
 number (default `1`) tags every log line as `[Account <n>]`; return methods
-are `Walk` (default) and `Reset`; and the final optional comma-separated
+are `Walk` (default) and `Reset`; the optional comma-separated
 `planter_settings` token is the encoded planter configuration written by the
-**Planters** page (omitted means planter mode Off with Natro's defaults).
+**Planters** page (omitted means planter mode Off with Natro's defaults); the
+final optional `rotation`, `field_defaults` and `current_slot` tokens are the
+encoded three-row Gather rotation, saved per-field defaults and active rotation
+row written by the **Gather** page (omitted means one row built from the fields
+above).
 
 Log lines are written to stderr with a local timestamp, level and account
 scope, for example:

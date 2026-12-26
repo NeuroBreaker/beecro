@@ -29,7 +29,7 @@ const TAP_HOLD_MS: u64 = 20;
 const CONVERT_KEY_HOLD_MS: u64 = 100;
 
 /// Fields supported by the gather travel routes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FieldKind {
     Bamboo,
     BlueFlower,
@@ -52,22 +52,111 @@ pub enum FieldKind {
 }
 
 /// Where Natro's `nm_setSprinkler` walks from the field centre before placing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SprinklerLocation {
+    #[default]
     Center,
     UpperLeft,
+    Upper,
     UpperRight,
     Right,
     LowerRight,
+    Lower,
     LowerLeft,
+    Left,
+}
+
+impl SprinklerLocation {
+    pub const ALL: [Self; 9] = [
+        Self::Center,
+        Self::UpperLeft,
+        Self::Upper,
+        Self::UpperRight,
+        Self::Right,
+        Self::LowerRight,
+        Self::Lower,
+        Self::LowerLeft,
+        Self::Left,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Center => "Center",
+            Self::UpperLeft => "Upper Left",
+            Self::Upper => "Upper",
+            Self::UpperRight => "Upper Right",
+            Self::Right => "Right",
+            Self::LowerRight => "Lower Right",
+            Self::Lower => "Lower",
+            Self::LowerLeft => "Lower Left",
+            Self::Left => "Left",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Center => "Center",
+            Self::UpperLeft => "UpperLeft",
+            Self::Upper => "Upper",
+            Self::UpperRight => "UpperRight",
+            Self::Right => "Right",
+            Self::LowerRight => "LowerRight",
+            Self::Lower => "Lower",
+            Self::LowerLeft => "LowerLeft",
+            Self::Left => "Left",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let normalized: String = value
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|location| location.as_str().eq_ignore_ascii_case(&normalized))
+    }
 }
 
 /// Default camera rotation applied after placing the sprinkler.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RotateDirection {
+    #[default]
     None,
     Left,
     Right,
+}
+
+impl RotateDirection {
+    pub const ALL: [Self; 3] = [Self::None, Self::Left, Self::Right];
+
+    pub fn label(self) -> &'static str {
+        self.as_str()
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Left => "Left",
+            Self::Right => "Right",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|direction| direction.as_str().eq_ignore_ascii_case(value))
+    }
+}
+
+/// Per-field route options that can be overridden on the Gather page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldRouteOptions {
+    pub sprinkler_location: SprinklerLocation,
+    pub sprinkler_distance: u32,
+    pub rotate_direction: RotateDirection,
+    pub rotate_turns: u8,
 }
 
 /// Natro Macro field defaults from `FieldDefault` in `natro_macro.ahk`.
@@ -75,11 +164,14 @@ pub enum RotateDirection {
 pub struct FieldDefaults {
     pub pattern: PatternKind,
     pub pattern_options: PatternOptions,
+    pub until_mins: u32,
     pub full_percent: u32,
+    pub return_method: ReturnMethod,
     pub sprinkler_location: SprinklerLocation,
     pub sprinkler_distance: u32,
     pub rotate_direction: RotateDirection,
     pub rotate_turns: u8,
+    pub drift_comp: bool,
 }
 
 impl FieldKind {
@@ -204,11 +296,25 @@ impl FieldKind {
                 invert_fb: false,
                 invert_lr,
             },
+            until_mins: 10,
             full_percent: 95,
+            return_method: ReturnMethod::Walk,
             sprinkler_location,
             sprinkler_distance,
             rotate_direction,
             rotate_turns,
+            drift_comp: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn route_options(self) -> FieldRouteOptions {
+        let defaults = self.defaults();
+        FieldRouteOptions {
+            sprinkler_location: defaults.sprinkler_location,
+            sprinkler_distance: defaults.sprinkler_distance,
+            rotate_direction: defaults.rotate_direction,
+            rotate_turns: defaults.rotate_turns,
         }
     }
 }
@@ -1932,23 +2038,23 @@ pub fn sprinkler_route(
     field: FieldKind,
     kind: SprinklerKind,
     base_speed: f64,
+    options: FieldRouteOptions,
 ) -> Vec<TravelAction> {
     if kind == SprinklerKind::None {
         return Vec::new();
     }
-    let defaults = field.defaults();
-    let loc = defaults.sprinkler_location;
+    let loc = options.sprinkler_location;
     let upper = matches!(
         loc,
-        SprinklerLocation::UpperLeft | SprinklerLocation::UpperRight
+        SprinklerLocation::UpperLeft | SprinklerLocation::Upper | SprinklerLocation::UpperRight
     );
     let lower = matches!(
         loc,
-        SprinklerLocation::LowerLeft | SprinklerLocation::LowerRight
+        SprinklerLocation::LowerLeft | SprinklerLocation::Lower | SprinklerLocation::LowerRight
     );
     let left = matches!(
         loc,
-        SprinklerLocation::UpperLeft | SprinklerLocation::LowerLeft
+        SprinklerLocation::UpperLeft | SprinklerLocation::LowerLeft | SprinklerLocation::Left
     );
     let right = matches!(
         loc,
@@ -1956,7 +2062,7 @@ pub fn sprinkler_route(
     );
     let factor = move_factor(base_speed);
     let (flen, fwid) = sprinkler_dimensions(field);
-    let scale = defaults.sprinkler_distance as f64 / 10.0;
+    let scale = options.sprinkler_distance as f64 / 10.0;
     let flen = flen * scale;
     let fwid = fwid * scale;
 
@@ -2010,22 +2116,20 @@ pub fn sprinkler_route(
     actions
 }
 
-fn field_camera_rotation(field: FieldKind) -> Vec<TravelAction> {
-    let defaults = field.defaults();
-    match defaults.rotate_direction {
+fn field_camera_rotation(options: FieldRouteOptions) -> Vec<TravelAction> {
+    match options.rotate_direction {
         RotateDirection::None => Vec::new(),
-        RotateDirection::Left => vec![rotate_left(defaults.rotate_turns)],
-        RotateDirection::Right => vec![rotate_right(defaults.rotate_turns)],
+        RotateDirection::Left => vec![rotate_left(options.rotate_turns)],
+        RotateDirection::Right => vec![rotate_right(options.rotate_turns)],
     }
 }
 
 /// Natro rotates the field camera back before walking to the hive.
-fn field_camera_reset(field: FieldKind) -> Vec<TravelAction> {
-    let defaults = field.defaults();
-    match defaults.rotate_direction {
+fn field_camera_reset(options: FieldRouteOptions) -> Vec<TravelAction> {
+    match options.rotate_direction {
         RotateDirection::None => Vec::new(),
-        RotateDirection::Left => vec![rotate_right(defaults.rotate_turns)],
-        RotateDirection::Right => vec![rotate_left(defaults.rotate_turns)],
+        RotateDirection::Left => vec![rotate_right(options.rotate_turns)],
+        RotateDirection::Right => vec![rotate_left(options.rotate_turns)],
     }
 }
 
@@ -2038,12 +2142,13 @@ pub fn respawn_to_field(
     sprinkler: SprinklerKind,
     move_method: MoveMethod,
     base_speed: f64,
+    options: FieldRouteOptions,
 ) -> Vec<TravelAction> {
     let mut actions = vec![TravelAction::ConvertPollen];
     actions.extend(hive_to_ramp(hive_slot));
     actions.extend(field_route(field, move_method));
-    actions.extend(sprinkler_route(field, sprinkler, base_speed));
-    actions.extend(field_camera_rotation(field));
+    actions.extend(sprinkler_route(field, sprinkler, base_speed, options));
+    actions.extend(field_camera_rotation(options));
     actions
 }
 
@@ -2086,27 +2191,32 @@ fn inverse_camera_rotation(actions: &[TravelAction]) -> Vec<TravelAction> {
 
 /// Full-backpack walk return: undo the field camera rotation, follow the
 /// field's Natro `wf` path to the hive, restore the standard camera direction,
-/// then convert and travel to the field.
+/// then convert and travel to the next field.
+#[allow(clippy::too_many_arguments)]
 pub fn walk_return_to_field(
-    field: FieldKind,
+    from_field: FieldKind,
+    to_field: FieldKind,
     hive_slot: u32,
     hive_bees: u32,
     sprinkler: SprinklerKind,
     move_method: MoveMethod,
     base_speed: f64,
+    from_options: FieldRouteOptions,
+    to_options: FieldRouteOptions,
 ) -> Vec<TravelAction> {
-    let mut actions = field_camera_reset(field);
-    let walk = walk_from_field(field, hive_slot, hive_bees, move_method);
+    let mut actions = field_camera_reset(from_options);
+    let walk = walk_from_field(from_field, hive_slot, hive_bees, move_method);
     let camera_reset = inverse_camera_rotation(&walk);
     actions.extend(walk);
     actions.push(TravelAction::FindHiveSlot);
     actions.extend(camera_reset);
     actions.extend(respawn_to_field(
-        field,
+        to_field,
         hive_slot,
         sprinkler,
         move_method,
         base_speed,
+        to_options,
     ));
     actions
 }
@@ -2114,10 +2224,11 @@ pub fn walk_return_to_field(
 #[cfg(test)]
 mod tests {
     use super::{
-        FieldKind, MoveMethod, ReturnMethod, RotateDirection, SprinklerKind, SprinklerLocation,
-        TravelAction, blender_collect_route, field_camera_reset, field_route, hive_to_planter,
-        hive_to_ramp, planter_route, respawn_to_field, rotation_hold_ms, sprinkler_route,
-        walk_from_field, walk_return_to_field, wind_shrine_loot_route, wind_shrine_route,
+        FieldKind, FieldRouteOptions, MoveMethod, ReturnMethod, RotateDirection, SprinklerKind,
+        SprinklerLocation, TravelAction, blender_collect_route, field_camera_reset, field_route,
+        hive_to_planter, hive_to_ramp, planter_route, respawn_to_field, rotation_hold_ms,
+        sprinkler_route, walk_from_field, walk_return_to_field, wind_shrine_loot_route,
+        wind_shrine_route,
     };
     use crate::core::navigate::MovementKey;
     use crate::core::patterns::{PatternKind, PatternSize};
@@ -2190,8 +2301,14 @@ mod tests {
     fn complete_route_starts_at_hive_and_reaches_every_field() {
         for field in FieldKind::ALL {
             for slot in 1..=6 {
-                let route =
-                    respawn_to_field(field, slot, SprinklerKind::None, MoveMethod::Cannon, 28.0);
+                let route = respawn_to_field(
+                    field,
+                    slot,
+                    SprinklerKind::None,
+                    MoveMethod::Cannon,
+                    28.0,
+                    field.route_options(),
+                );
                 assert_eq!(route[0], TravelAction::ConvertPollen);
                 assert_eq!(route[1], hive_to_ramp(slot)[0]);
                 assert_eq!(route[2], hive_to_ramp(slot)[1]);
@@ -2380,11 +2497,14 @@ mod tests {
     fn walk_return_undoes_field_rotation_then_walks_and_converts() {
         let route = walk_return_to_field(
             FieldKind::PineTree,
+            FieldKind::PineTree,
             6,
             50,
             SprinklerKind::None,
             MoveMethod::Cannon,
             28.0,
+            FieldKind::PineTree.route_options(),
+            FieldKind::PineTree.route_options(),
         );
         assert_eq!(
             route[0],
@@ -2409,11 +2529,14 @@ mod tests {
 
         let sunflower = walk_return_to_field(
             FieldKind::Sunflower,
+            FieldKind::Sunflower,
             6,
             50,
             SprinklerKind::None,
             MoveMethod::Cannon,
             28.0,
+            FieldKind::Sunflower.route_options(),
+            FieldKind::Sunflower.route_options(),
         );
         let walk = walk_from_field(FieldKind::Sunflower, 6, 50, MoveMethod::Cannon);
         assert_eq!(&sunflower[..walk.len()], walk.as_slice());
@@ -2432,16 +2555,19 @@ mod tests {
     #[test]
     fn walk_return_restores_camera_direction_before_traveling() {
         for field in FieldKind::ALL {
-            let reset_len = field_camera_reset(field).len();
+            let reset_len = field_camera_reset(field.route_options()).len();
             for move_method in MoveMethod::ALL {
                 for hive_bees in [11, 50] {
                     let route = walk_return_to_field(
+                        field,
                         field,
                         6,
                         hive_bees,
                         SprinklerKind::None,
                         move_method,
                         28.0,
+                        field.route_options(),
+                        field.route_options(),
                     );
                     let convert = route
                         .iter()
@@ -2720,10 +2846,23 @@ mod tests {
 
     #[test]
     fn sprinkler_routes_match_natro_types() {
-        assert!(sprinkler_route(FieldKind::Sunflower, SprinklerKind::None, 28.0).is_empty());
+        assert!(
+            sprinkler_route(
+                FieldKind::Sunflower,
+                SprinklerKind::None,
+                28.0,
+                FieldKind::Sunflower.route_options(),
+            )
+            .is_empty()
+        );
         for kind in [SprinklerKind::Basic, SprinklerKind::Supreme] {
             assert_eq!(
-                sprinkler_route(FieldKind::Clover, kind, 28.0),
+                sprinkler_route(
+                    FieldKind::Clover,
+                    kind,
+                    28.0,
+                    FieldKind::Clover.route_options(),
+                ),
                 vec![
                     TravelAction::Wait { millis: 1000 },
                     TravelAction::Tap {
@@ -2735,7 +2874,12 @@ mod tests {
             );
         }
         assert_eq!(
-            sprinkler_route(FieldKind::Sunflower, SprinklerKind::Supreme, 28.0),
+            sprinkler_route(
+                FieldKind::Sunflower,
+                SprinklerKind::Supreme,
+                28.0,
+                FieldKind::Sunflower.route_options(),
+            ),
             vec![
                 TravelAction::Move {
                     keys: &[MovementKey::W],
@@ -2757,7 +2901,12 @@ mod tests {
             (SprinklerKind::Golden, 3),
             (SprinklerKind::Diamond, 4),
         ] {
-            let actions = sprinkler_route(FieldKind::Clover, kind, 28.0);
+            let actions = sprinkler_route(
+                FieldKind::Clover,
+                kind,
+                28.0,
+                FieldKind::Clover.route_options(),
+            );
             assert_eq!(
                 actions
                     .iter()
@@ -2773,6 +2922,7 @@ mod tests {
             SprinklerKind::Supreme,
             MoveMethod::Cannon,
             28.0,
+            FieldKind::BlueFlower.route_options(),
         );
         assert_eq!(
             blue_flower.last(),
@@ -2792,5 +2942,63 @@ mod tests {
         }
         assert_eq!(SprinklerKind::parse("unknown"), None);
         assert_eq!(SprinklerKind::default(), SprinklerKind::Supreme);
+    }
+
+    #[test]
+    fn sprinkler_locations_and_rotation_overrides_round_trip() {
+        for location in SprinklerLocation::ALL {
+            assert_eq!(SprinklerLocation::parse(location.as_str()), Some(location));
+            assert_eq!(SprinklerLocation::parse(location.label()), Some(location));
+        }
+        assert_eq!(
+            SprinklerLocation::parse("upper left"),
+            Some(SprinklerLocation::UpperLeft)
+        );
+        for direction in RotateDirection::ALL {
+            assert_eq!(RotateDirection::parse(direction.as_str()), Some(direction));
+        }
+
+        let options = FieldRouteOptions {
+            sprinkler_location: SprinklerLocation::Upper,
+            sprinkler_distance: 10,
+            rotate_direction: RotateDirection::Left,
+            rotate_turns: 4,
+        };
+        let sprinkler =
+            sprinkler_route(FieldKind::Sunflower, SprinklerKind::Supreme, 28.0, options);
+        assert!(sprinkler.iter().any(|action| matches!(
+            action,
+            TravelAction::Move { keys, .. } if *keys == [MovementKey::W]
+        )));
+        let route = respawn_to_field(
+            FieldKind::Sunflower,
+            6,
+            SprinklerKind::Supreme,
+            MoveMethod::Cannon,
+            28.0,
+            options,
+        );
+        assert_eq!(
+            route.last(),
+            Some(&TravelAction::Tap {
+                key: TapKey::Comma,
+                times: 4,
+                hold_ms: 20,
+            })
+        );
+
+        let lower = sprinkler_route(
+            FieldKind::Sunflower,
+            SprinklerKind::Supreme,
+            28.0,
+            FieldRouteOptions {
+                sprinkler_location: SprinklerLocation::Left,
+                ..options
+            },
+        );
+        assert!(lower.iter().any(|action| matches!(
+            action,
+            TravelAction::Move { keys, .. } if *keys == [MovementKey::A]
+        )));
     }
 }
