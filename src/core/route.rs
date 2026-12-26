@@ -2152,46 +2152,9 @@ pub fn respawn_to_field(
     actions
 }
 
-/// Opposite camera turns that undo every rotation in `actions`.
-fn inverse_camera_rotation(actions: &[TravelAction]) -> Vec<TravelAction> {
-    let mut turns: Vec<(u64, i32)> = Vec::new();
-    for action in actions {
-        let TravelAction::Tap {
-            key,
-            times,
-            hold_ms,
-        } = *action
-        else {
-            continue;
-        };
-        let delta = match key {
-            TapKey::Comma => i32::from(times),
-            TapKey::Period => -i32::from(times),
-            _ => continue,
-        };
-        match turns.iter_mut().find(|(hold, _)| *hold == hold_ms) {
-            Some((_, count)) => *count += delta,
-            None => turns.push((hold_ms, delta)),
-        }
-    }
-    turns
-        .into_iter()
-        .filter(|(_, count)| *count != 0)
-        .map(|(hold_ms, count)| TravelAction::Tap {
-            key: if count > 0 {
-                TapKey::Period
-            } else {
-                TapKey::Comma
-            },
-            times: count.unsigned_abs() as u8,
-            hold_ms,
-        })
-        .collect()
-}
-
 /// Full-backpack walk return: undo the field camera rotation, follow the
-/// field's Natro `wf` path to the hive, restore the standard camera direction,
-/// then convert and travel to the next field.
+/// field's Natro `wf` path to the hive, confirm the hive slot, then convert
+/// and travel to the next field.
 #[allow(clippy::too_many_arguments)]
 pub fn walk_return_to_field(
     from_field: FieldKind,
@@ -2205,11 +2168,13 @@ pub fn walk_return_to_field(
     to_options: FieldRouteOptions,
 ) -> Vec<TravelAction> {
     let mut actions = field_camera_reset(from_options);
-    let walk = walk_from_field(from_field, hive_slot, hive_bees, move_method);
-    let camera_reset = inverse_camera_rotation(&walk);
-    actions.extend(walk);
+    actions.extend(walk_from_field(
+        from_field,
+        hive_slot,
+        hive_bees,
+        move_method,
+    ));
     actions.push(TravelAction::FindHiveSlot);
-    actions.extend(camera_reset);
     actions.extend(respawn_to_field(
         to_field,
         hive_slot,
@@ -2225,10 +2190,10 @@ pub fn walk_return_to_field(
 mod tests {
     use super::{
         FieldKind, FieldRouteOptions, MoveMethod, ReturnMethod, RotateDirection, SprinklerKind,
-        SprinklerLocation, TravelAction, blender_collect_route, field_camera_reset, field_route,
-        hive_to_planter, hive_to_ramp, planter_route, respawn_to_field, rotation_hold_ms,
-        sprinkler_route, walk_from_field, walk_return_to_field, wind_shrine_loot_route,
-        wind_shrine_route,
+        SprinklerLocation, TravelAction, blender_collect_route, field_camera_reset,
+        field_camera_rotation, field_route, hive_to_planter, hive_to_ramp, planter_route,
+        respawn_to_field, rotation_hold_ms, sprinkler_route, walk_from_field, walk_return_to_field,
+        wind_shrine_loot_route, wind_shrine_route,
     };
     use crate::core::navigate::MovementKey;
     use crate::core::patterns::{PatternKind, PatternSize};
@@ -2517,15 +2482,7 @@ mod tests {
         let walk = walk_from_field(FieldKind::PineTree, 6, 50, MoveMethod::Cannon);
         assert_eq!(&route[1..1 + walk.len()], walk.as_slice());
         assert_eq!(route[1 + walk.len()], TravelAction::FindHiveSlot);
-        assert_eq!(
-            route[2 + walk.len()],
-            TravelAction::Tap {
-                key: TapKey::Comma,
-                times: 4,
-                hold_ms: 170,
-            }
-        );
-        assert_eq!(route[3 + walk.len()], TravelAction::ConvertPollen);
+        assert_eq!(route[2 + walk.len()], TravelAction::ConvertPollen);
 
         let sunflower = walk_return_to_field(
             FieldKind::Sunflower,
@@ -2541,42 +2498,28 @@ mod tests {
         let walk = walk_from_field(FieldKind::Sunflower, 6, 50, MoveMethod::Cannon);
         assert_eq!(&sunflower[..walk.len()], walk.as_slice());
         assert_eq!(sunflower[walk.len()], TravelAction::FindHiveSlot);
-        assert_eq!(
-            sunflower[1 + walk.len()],
-            TravelAction::Tap {
-                key: TapKey::Period,
-                times: 2,
-                hold_ms: 20,
-            }
-        );
-        assert_eq!(sunflower[2 + walk.len()], TravelAction::ConvertPollen);
+        assert_eq!(sunflower[1 + walk.len()], TravelAction::ConvertPollen);
     }
 
     #[test]
-    fn walk_return_restores_camera_direction_before_traveling() {
+    fn walk_return_keeps_natro_camera_direction() {
         for field in FieldKind::ALL {
-            let reset_len = field_camera_reset(field.route_options()).len();
             for move_method in MoveMethod::ALL {
                 for hive_bees in [11, 50] {
-                    let route = walk_return_to_field(
-                        field,
-                        field,
-                        6,
-                        hive_bees,
-                        SprinklerKind::None,
-                        move_method,
-                        28.0,
-                        field.route_options(),
-                        field.route_options(),
-                    );
-                    let convert = route
-                        .iter()
-                        .position(|action| *action == TravelAction::ConvertPollen)
-                        .unwrap();
+                    let field_turns = camera_turns(&field_route(field, move_method));
+                    let walk_turns =
+                        camera_turns(&walk_from_field(field, 6, hive_bees, move_method));
                     assert_eq!(
-                        camera_turns(&route[reset_len..convert]),
+                        (field_turns + walk_turns).rem_euclid(8),
                         0,
-                        "{field:?} {move_method:?} bees={hive_bees} leaves a rotated camera"
+                        "{field:?} {move_method:?} bees={hive_bees} gtf+wf leaves a rotated camera"
+                    );
+                    let reset_turns = camera_turns(&field_camera_reset(field.route_options()));
+                    let rotate_turns = camera_turns(&field_camera_rotation(field.route_options()));
+                    assert_eq!(
+                        (reset_turns + rotate_turns).rem_euclid(8),
+                        0,
+                        "{field:?} field rotation is not undone"
                     );
                 }
             }

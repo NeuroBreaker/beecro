@@ -322,9 +322,103 @@ pub fn run(config: GatherConfig) -> Result<()> {
         }
 
         let mut step = next_step(&mut resume_step, &mut pattern_iter);
+        let mut full_pollen = None;
+        let mut time_up = false;
+        let mut action_interrupted = false;
+
+        if let Some((key, mut times)) = step.rotation {
+            let is_interrupted = || stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed);
+            while times > 0 {
+                if is_interrupted() {
+                    action_interrupted = true;
+                    break;
+                }
+                let hold_ms = if matches!(key, TapKey::Comma | TapKey::Period) {
+                    route::rotation_hold_ms(20, config.sensitivity)
+                } else {
+                    20
+                };
+                times -= 1;
+                if !input.tap_key(key, Duration::from_millis(hold_ms), is_interrupted)?
+                    || wait_interrupted(ROTATE_KEY_GAP, &is_interrupted)
+                {
+                    action_interrupted = true;
+                    break;
+                }
+            }
+            step.rotation = (times > 0).then_some((key, times));
+        }
+        if !action_interrupted && step.zoom_out_taps > 0 {
+            let is_interrupted = || stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed);
+            let mut remaining = step.zoom_out_taps;
+            for _ in 0..step.zoom_out_taps {
+                if is_interrupted() {
+                    break;
+                }
+                remaining -= 1;
+                if !input.tap_key(TapKey::O, Duration::from_millis(20), is_interrupted)?
+                    || wait_interrupted(ROTATE_KEY_GAP, &is_interrupted)
+                {
+                    break;
+                }
+            }
+            step.zoom_out_taps = remaining;
+            action_interrupted = remaining > 0;
+        }
+        if !action_interrupted && (!step.keys.is_empty() || step.tiles > 0.0) {
+            let keycodes = input.keycodes(step.keys);
+            let remaining = {
+                let mut poll = || {
+                    if stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed) {
+                        return true;
+                    }
+                    if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
+                        full_pollen = Some(pollen);
+                        return true;
+                    }
+                    if time_limit_reached(&config, field_started) {
+                        time_up = true;
+                        return true;
+                    }
+                    false
+                };
+                input.walk_tiles(
+                    &keycodes,
+                    step.tiles,
+                    || speed.speed_with_cap(step.haste_cap),
+                    &mut poll,
+                )?
+            };
+            if let Some(pollen) = full_pollen {
+                log_full_backpack(config.account, pollen, config.field, config.return_method);
+                ocr.deactivate();
+                input.release_all()?;
+                pending_transition = Some(TransitionKind::BackpackFull);
+                pending_rotate_field = true;
+                continue;
+            }
+            if time_up {
+                log_time_limit(&config);
+                ocr.deactivate();
+                input.release_all()?;
+                pending_transition = Some(TransitionKind::FieldDone);
+                pending_rotate_field = true;
+                continue;
+            }
+            if remaining > 0.0 {
+                step.tiles = remaining;
+                resume_step = Some(step);
+                continue;
+            }
+            step.keys = &[];
+            step.tiles = 0.0;
+        }
+        if action_interrupted {
+            resume_step = Some(step);
+            continue;
+        }
+
         if let Some(wait) = step.wait {
-            let mut full_pollen = None;
-            let mut time_up = false;
             let remaining_wait = {
                 let mut poll = || {
                     if stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed) {
@@ -361,103 +455,12 @@ pub fn run(config: GatherConfig) -> Result<()> {
             if !remaining_wait.is_zero() {
                 step.wait = Some(remaining_wait);
                 resume_step = Some(step);
-            } else if pattern_iter.take_cycle_finished() {
-                match run_planter_boundary(
-                    &mut input,
-                    &mut ocr,
-                    &mut ocr_armed,
-                    &mut config,
-                    &speed,
-                    &stop,
-                    &idle,
-                    &mut planter_state,
-                    &user_gather,
-                    &mut pattern_iter,
-                    true,
-                )? {
-                    PlanterBoundary::Transition => {
-                        pending_transition = Some(TransitionKind::StartAtField);
-                    }
-                    PlanterBoundary::Interrupted => {
-                        if stop.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        pending_transition = Some(TransitionKind::StartAtField);
-                    }
-                    PlanterBoundary::Continue => {
-                        match run_collect_boundary(
-                            &mut input,
-                            &mut ocr,
-                            &mut ocr_armed,
-                            &mut config,
-                            &speed,
-                            &stop,
-                            &idle,
-                        )? {
-                            CollectBoundary::Transition => {
-                                pending_transition = Some(TransitionKind::StartAtField);
-                            }
-                            CollectBoundary::Interrupted => {
-                                if stop.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                pending_transition = Some(TransitionKind::StartAtField);
-                            }
-                            CollectBoundary::Continue => {}
-                        }
-                    }
-                }
+                continue;
             }
-            continue;
+            step.wait = None;
         }
 
-        let keycodes = input.keycodes(step.keys);
-
-        let mut full_pollen = None;
-        let mut time_up = false;
-        let remaining = {
-            let mut poll = || {
-                if stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed) {
-                    return true;
-                }
-                if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
-                    full_pollen = Some(pollen);
-                    return true;
-                }
-                if time_limit_reached(&config, field_started) {
-                    time_up = true;
-                    return true;
-                }
-                false
-            };
-            input.walk_tiles(
-                &keycodes,
-                step.tiles,
-                || speed.speed_with_cap(step.haste_cap),
-                &mut poll,
-            )?
-        };
-
-        if let Some(pollen) = full_pollen {
-            log_full_backpack(config.account, pollen, config.field, config.return_method);
-            ocr.deactivate();
-            input.release_all()?;
-            pending_transition = Some(TransitionKind::BackpackFull);
-            pending_rotate_field = true;
-            continue;
-        }
-        if time_up {
-            log_time_limit(&config);
-            ocr.deactivate();
-            input.release_all()?;
-            pending_transition = Some(TransitionKind::FieldDone);
-            pending_rotate_field = true;
-            continue;
-        }
-        if remaining > 0.0 {
-            step.tiles = remaining;
-            resume_step = Some(step);
-        } else if pattern_iter.take_cycle_finished() {
+        if pattern_iter.take_cycle_finished() {
             if config.pattern != PatternKind::Stationary && config.drift_comp {
                 drift_compensate(&mut input, &config, &stop, &idle)?;
             }
@@ -1039,6 +1042,9 @@ pub(crate) fn find_hive_slot(
 
     let right = input.keycodes(&[MovementKey::D]);
     for attempt in 1..=10 {
+        if attempt == 10 {
+            break;
+        }
         if interrupted() {
             return Ok(false);
         }
@@ -1048,9 +1054,7 @@ pub(crate) fn find_hive_slot(
         if prompt_visible() {
             return Ok(true);
         }
-        if attempt < 10 {
-            input.walk_tiles(&right, 1.5, || speed.speed(), interrupted)?;
-        }
+        input.walk_tiles(&right, 1.5, || speed.speed(), interrupted)?;
     }
     log_warn!(
         config.account,
@@ -1766,6 +1770,8 @@ mod tests {
             tiles: 4.0,
             wait: None,
             haste_cap: first.haste_cap,
+            rotation: None,
+            zoom_out_taps: 0,
         });
         let resumed = next_step(&mut resume, &mut pattern);
         assert_eq!(resumed.keys, first.keys);

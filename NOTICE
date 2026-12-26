@@ -2,7 +2,8 @@ Attribution
 ===========
 
 The movement patterns in src/core/patterns.rs (Snake, CornerXSnake, Lines,
-Squares, Diamonds, Fork, Auryn, Slimline, SuperCat, XSnake, e_lol) and the
+Squares, Diamonds, Fork, Auryn, Slimline, SuperCat, XSnake, e_lol; and the
+user pattern Kettle.ahk by Dully176) and the
 travel routes in src/core/route.rs and src/core/gather.rs (hive-to-ramp walk,
 the field routes from paths/gtf-*.ahk with both Cannon and walking branches,
 the planter/return routes from paths/gtp-*.ahk and paths/wf-*.ahk with

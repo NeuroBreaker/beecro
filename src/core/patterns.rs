@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use crate::core::navigate::MovementKey;
+use crate::core::wayland::TapKey;
 
 const NONE: &[MovementKey] = &[];
 const NORTH: &[MovementKey] = &[MovementKey::W];
@@ -86,6 +87,10 @@ pub struct Step {
     /// Natro's `Walk(..., hasteCap)` argument: Haste stacks up to this value
     /// do not multiply speed.
     pub haste_cap: u32,
+    /// Camera key taps to perform before the move/wait (`nm_cameraRotation`).
+    pub rotation: Option<(TapKey, u8)>,
+    /// Zoom-out taps to perform before the wait (`ds` digi stop).
+    pub zoom_out_taps: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,11 +107,12 @@ pub enum PatternKind {
     SuperCat,
     XSnake,
     ELol,
+    Kettle,
     Stationary,
 }
 
 impl PatternKind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Snake,
         Self::CornerXSnake,
         Self::Lines,
@@ -118,6 +124,7 @@ impl PatternKind {
         Self::SuperCat,
         Self::XSnake,
         Self::ELol,
+        Self::Kettle,
         Self::Stationary,
     ];
 
@@ -134,6 +141,7 @@ impl PatternKind {
             Self::SuperCat => "SuperCat",
             Self::XSnake => "XSnake",
             Self::ELol => "e_lol",
+            Self::Kettle => "Kettle",
             Self::Stationary => "Stationary",
         }
     }
@@ -259,6 +267,7 @@ pub struct PatternIter {
     rep: u32,
     leg: u32,
     cycle_finished: bool,
+    kettle_steps: Vec<Step>,
 }
 
 impl PatternIter {
@@ -283,6 +292,11 @@ impl PatternIter {
             rep: 0,
             leg: 0,
             cycle_finished: false,
+            kettle_steps: if kind == PatternKind::Kettle {
+                kettle_steps()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -314,6 +328,8 @@ impl PatternIter {
             tiles,
             wait: None,
             haste_cap,
+            rotation: None,
+            zoom_out_taps: 0,
         }
     }
 
@@ -327,6 +343,7 @@ impl PatternIter {
             PatternKind::SuperCat => 8,
             PatternKind::XSnake => 20,
             PatternKind::ELol => 4 + 8 * self.reps(),
+            PatternKind::Kettle => self.kettle_steps.len() as u32,
             _ => 4,
         }
     }
@@ -343,6 +360,9 @@ impl PatternIter {
     }
 
     fn step(&self) -> Step {
+        if self.kind == PatternKind::Kettle {
+            return self.kettle_steps[self.leg as usize];
+        }
         let size = self.size();
         let reps = self.reps() as f32;
         let sqrt2 = std::f32::consts::SQRT_2;
@@ -431,6 +451,8 @@ impl PatternIter {
                             tiles: 1.5,
                             wait: None,
                             haste_cap: 10,
+                            rotation: None,
+                            zoom_out_taps: 0,
                         };
                     }
                     index -= 1;
@@ -550,14 +572,131 @@ impl PatternIter {
                     }
                 }
             }
+            PatternKind::Kettle => unreachable!("Kettle steps are precomputed"),
             PatternKind::Stationary => Step {
                 keys: NONE,
                 tiles: 0.0,
                 wait: Some(Duration::from_secs(10)),
                 haste_cap: 0,
+                rotation: None,
+                zoom_out_taps: 0,
             },
         }
     }
+}
+
+/// Kettle.ahk by Dully176 with its default `digi := true` settings:
+/// `l = 6`, `s = 1.5`, `h = 3`, two loops, and built-in camera rotations.
+/// Like the original AHK script it ignores Natro's pattern size, reps and
+/// invert options.
+fn kettle_steps() -> Vec<Step> {
+    const L: f32 = 6.0;
+    const S: f32 = 1.5;
+    const H: f32 = 3.0;
+    const CORNER_FDC: f32 = 0.3;
+    const DW_ALIGN: f32 = 1.5;
+    const DW_DRIFT: f32 = 2.0;
+    const HW_ALIGN: f32 = 1.0;
+    const HW_DRIFT: f32 = 4.0;
+
+    let walk = |keys, tiles| Step {
+        keys,
+        tiles,
+        wait: Some(Duration::from_millis(20)),
+        haste_cap: 0,
+        rotation: None,
+        zoom_out_taps: 0,
+    };
+    let rotate = |key, times| Step {
+        keys: NONE,
+        tiles: 0.0,
+        wait: Some(Duration::from_millis(35)),
+        haste_cap: 0,
+        rotation: Some((key, times)),
+        zoom_out_taps: 0,
+    };
+    let digi_stop = |millis| Step {
+        keys: NONE,
+        tiles: 0.0,
+        wait: Some(Duration::from_millis(millis)),
+        haste_cap: 0,
+        rotation: None,
+        zoom_out_taps: 5,
+    };
+
+    let mut steps = Vec::with_capacity(110);
+    steps.push(rotate(TapKey::PageUp, 4));
+    for loop_index in 0..2 {
+        // Shape one (straight).
+        steps.push(walk(WEST, H));
+        steps.push(walk(NORTH, S));
+        steps.push(walk(EAST, L));
+        steps.push(walk(NORTH, S));
+        steps.push(walk(WEST, L));
+        steps.push(rotate(TapKey::Comma, 1));
+        steps.push(walk(SOUTH_WEST, L));
+        steps.push(walk(SOUTH_WEST, DW_ALIGN + DW_DRIFT));
+        steps.push(walk(NORTH_EAST, DW_ALIGN));
+        if loop_index == 0 {
+            steps.push(digi_stop(700));
+        }
+        steps.push(walk(SOUTH_EAST, S));
+        steps.push(walk(NORTH_EAST, L));
+        steps.push(walk(SOUTH_EAST, S));
+        steps.push(walk(SOUTH_WEST, H));
+        steps.push(rotate(TapKey::Period, 1));
+        steps.push(walk(SOUTH, H));
+        steps.push(walk(EAST, S));
+        steps.push(walk(NORTH, L));
+        steps.push(walk(EAST, S));
+        steps.push(walk(EAST, HW_ALIGN + HW_DRIFT));
+        steps.push(walk(WEST, HW_ALIGN));
+        if loop_index == 1 {
+            steps.push(digi_stop(600));
+        }
+        steps.push(walk(SOUTH, L));
+        steps.push(rotate(TapKey::Comma, 2));
+        steps.push(walk(NORTH, L));
+        steps.push(walk(EAST, S));
+        steps.push(walk(SOUTH, L));
+        steps.push(walk(EAST, S));
+        steps.push(walk(NORTH, H));
+        steps.push(rotate(TapKey::Period, 2));
+
+        // Shape two (diagonal).
+        steps.push(walk(NORTH_WEST, H));
+        if loop_index == 0 {
+            steps.push(digi_stop(850));
+        }
+        steps.push(walk(NORTH_EAST, S));
+        steps.push(walk(SOUTH_EAST, L));
+        steps.push(walk(NORTH_EAST, S));
+        steps.push(walk(NORTH_WEST, L));
+        steps.push(rotate(TapKey::Comma, 1));
+        steps.push(walk(WEST, L));
+        steps.push(walk(SOUTH, S + CORNER_FDC));
+        steps.push(walk(EAST, L));
+        steps.push(walk(SOUTH, S + CORNER_FDC));
+        steps.push(walk(WEST, H));
+        steps.push(rotate(TapKey::Period, 1));
+        steps.push(walk(SOUTH_WEST, H));
+        steps.push(walk(SOUTH_EAST, S));
+        steps.push(walk(NORTH_EAST, L));
+        steps.push(walk(SOUTH_EAST, S));
+        steps.push(walk(SOUTH_WEST, L));
+        steps.push(rotate(TapKey::Comma, 2));
+        steps.push(walk(NORTH_EAST, L));
+        steps.push(walk(SOUTH_EAST, S));
+        steps.push(walk(SOUTH_WEST, L));
+        steps.push(walk(SOUTH_EAST, S));
+        if loop_index == 1 {
+            steps.push(digi_stop(700));
+        }
+        steps.push(walk(NORTH_EAST, H));
+        steps.push(rotate(TapKey::Period, 2));
+    }
+    steps.push(rotate(TapKey::PageDown, 4));
+    steps
 }
 
 impl Iterator for PatternIter {
@@ -586,6 +725,7 @@ mod tests {
         SOUTH, SOUTH_EAST, SOUTH_WEST, WEST,
     };
     use crate::core::navigate::MovementKey;
+    use crate::core::wayland::TapKey;
 
     #[test]
     fn every_pattern_has_valid_steps() {
@@ -594,11 +734,15 @@ mod tests {
             for _ in 0..5_000 {
                 let step = path.next().unwrap();
                 assert!(step.tiles >= 0.0 && step.tiles.is_finite());
-                if kind == PatternKind::Stationary {
-                    assert!(step.wait.is_some());
-                } else {
-                    assert!(step.wait.is_none());
-                    assert!(!step.keys.is_empty());
+                match kind {
+                    PatternKind::Stationary => assert!(step.wait.is_some()),
+                    PatternKind::Kettle => assert!(
+                        !step.keys.is_empty() || step.rotation.is_some() || step.zoom_out_taps > 0
+                    ),
+                    _ => {
+                        assert!(step.wait.is_none());
+                        assert!(!step.keys.is_empty());
+                    }
                 }
             }
         }
@@ -1001,6 +1145,7 @@ mod tests {
                 PatternKind::SuperCat => 16 * reps,
                 PatternKind::XSnake => 20 * reps,
                 PatternKind::ELol => 4 + 8 * reps,
+                PatternKind::Kettle => 110,
                 PatternKind::Stationary => 1,
             };
             let mut path = PatternIter::new(kind, reps);
@@ -1017,6 +1162,83 @@ mod tests {
                 assert!(!path.take_cycle_finished(), "{kind:?} started a new cycle");
             }
         }
+    }
+
+    #[test]
+    fn kettle_matches_user_pattern_with_camera_and_digi_stops() {
+        let mut path = PatternIter::new(PatternKind::Kettle, 1);
+        let steps: Vec<_> = (0..110).map(|_| path.next().unwrap()).collect();
+
+        // Start/end pitch rotations and the four camera-relative turns.
+        assert_eq!(steps[0].rotation, Some((TapKey::PageUp, 4)));
+        assert_eq!(steps[0].wait, Some(Duration::from_millis(35)));
+        assert_eq!(steps[109].rotation, Some((TapKey::PageDown, 4)));
+        let rotations: Vec<_> = steps.iter().filter_map(|step| step.rotation).collect();
+        assert_eq!(
+            rotations,
+            vec![
+                (TapKey::PageUp, 4),
+                (TapKey::Comma, 1),
+                (TapKey::Period, 1),
+                (TapKey::Comma, 2),
+                (TapKey::Period, 2),
+                (TapKey::Comma, 1),
+                (TapKey::Period, 1),
+                (TapKey::Comma, 2),
+                (TapKey::Period, 2),
+                (TapKey::Comma, 1),
+                (TapKey::Period, 1),
+                (TapKey::Comma, 2),
+                (TapKey::Period, 2),
+                (TapKey::Comma, 1),
+                (TapKey::Period, 1),
+                (TapKey::Comma, 2),
+                (TapKey::Period, 2),
+                (TapKey::PageDown, 4),
+            ]
+        );
+
+        // First five movement legs of shape one, followed by the first corner.
+        let first: Vec<_> = steps[1..6]
+            .iter()
+            .map(|step| (step.keys, step.tiles))
+            .collect();
+        assert_eq!(
+            first,
+            vec![
+                (WEST, 3.0),
+                (NORTH, 1.5),
+                (EAST, 6.0),
+                (NORTH, 1.5),
+                (WEST, 6.0),
+            ]
+        );
+        assert_eq!(steps[6].rotation, Some((TapKey::Comma, 1)));
+        for index in [1, 2, 3, 4, 5, 7, 8, 9] {
+            assert_eq!(steps[index].wait, Some(Duration::from_millis(20)));
+        }
+        assert_eq!(steps[6].wait, Some(Duration::from_millis(35)));
+
+        // Conditional corner alignments and diagonal FDC offsets.
+        assert_eq!((steps[8].keys, steps[8].tiles), (SOUTH_WEST, 3.5));
+        assert_eq!((steps[9].keys, steps[9].tiles), (NORTH_EAST, 1.5));
+        let diagonal: Vec<_> = steps
+            .iter()
+            .filter(|step| step.keys == SOUTH && (step.tiles - 1.8).abs() < 1e-4)
+            .collect();
+        assert_eq!(diagonal.len(), 4);
+
+        // Digi stops: 700/850 in the first loop, 600/700 in the second.
+        let digi: Vec<_> = steps
+            .iter()
+            .filter(|step| step.zoom_out_taps == 5)
+            .map(|step| step.wait.unwrap().as_millis() as u64)
+            .collect();
+        assert_eq!(digi, vec![700, 850, 600, 700]);
+
+        // The cycle wraps back to the initial pitch-up rotation.
+        let next = path.next().unwrap();
+        assert_eq!(next.rotation, Some((TapKey::PageUp, 4)));
     }
 
     #[test]

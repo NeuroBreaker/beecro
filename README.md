@@ -51,6 +51,11 @@ Available patterns:
 - **SuperCat** — paired left and right forward/back strokes.
 - **XSnake** — 20-leg X route with two diagonal crossings.
 - **e_lol** — alternating horizontal/vertical sweeps with diagonal spacing.
+- **Kettle** — user pattern `Kettle.ahk` by Dully176 for Pine Tree: two fixed
+  loops of straight and diagonal sweeps with its built-in camera turns and
+  `digi` zoom-out stops. It keeps the script's `digi := true`, `loops := 2`,
+  `l := 6` settings and ignores Size/Reps/Invert/Facing corner like the
+  original.
 - **Stationary** — repeats Natro Macro's 10-second `Sleep 10000` in place.
 
 Each of the three **Field Rotation** rows on the Gather page exposes Natro
