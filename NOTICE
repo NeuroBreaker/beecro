@@ -45,11 +45,29 @@ src/ui/pages/planters.rs are adapted from Natro Macro's `nm_Blender`,
 `nm_BlenderRotation`, `nm_shrine`, `nm_ShrineRotation`, the Blender/Shrine
 sections of submacros/PlanterTimers.ahk and lib/Gdip_ImageSearch.ahk.
 
-The embedded planter/menu/inventory/Blender/Shrine templates under
+The Boost-tab settings, state machines, runtime actions and routes in
+src/core/boost.rs, src/core/boost_actions.rs, src/core/collect_actions.rs,
+src/core/route.rs and the Boost/Collect UI in src/ui/pages are adapted from
+Natro Macro's Boost tab and runtime: nm_FieldBooster, nm_FieldBoosterMins,
+nm_BoostChaserCheck, nm_BoostedFieldSelectButton, nm_HotbarWhile,
+nm_HotbarTimeUpDown, nm_hotbar, nm_autoFieldBoostGui/Check, nm_AFB* help and
+limit handlers, nm_StickerStackCheck/Item/Mode/Timer/Skins/help,
+nm_StickerPrinterCheck/Egg, nm_StickerStack, nm_StickerPrinter, nm_Boost,
+nm_toAnyBooster, nm_toBooster, nm_fieldBoostCheck, nm_fieldBoostBooster,
+nm_fieldBoostDice, nm_fieldBoostGlitter, nm_autoFieldBoost, WhirligigReturn,
+nm_CoconutDis and the Boost/Collect hooks in nm_GoGather, nm_Reset,
+nm_convert, start and Background; routes gtb-blue.ahk, gtb-red.ahk,
+gtb-mountain.ahk, gtc-coconutdis.ahk, gtc-stickerstack.ahk,
+gtc-stickerPrinter.ahk and the Sticker Stack/Printer logic from
+submacros/natro_macro.ahk.
+
+The embedded planter/menu/inventory/Blender/Shrine/Boost templates under
 resources/images are copied from Natro Macro's nm_image_assets (3Planters.PNG,
 planteralready.PNG, standing.png, e_button.png, general/{yes,no,e_button,
 itemmenu,questlog,beemenu,badgelist,settingsmenu,shopmenu,CancelCraft,
-EndCraftG,EndCraftR,NoItems,dialog}.png, blender/<Item>B.png,
-shrine/<Item>.png and inventory/{glitter,item,<Planter>}.png). When
+EndCraftG,EndCraftR,NoItems,dialog,science}.png, blender/<Item>B.png,
+shrine/<Item>.png, inventory/{glitter,item,<Planter>}.png,
+boost/boost_*.png, stickerstack/*, stickerprinter/* and
+buffs/{buffdigit0..9,snowflake_identifier,whirligig}.png). When
 redistributing this project or a derivative work, comply with the GPL-3.0
 license terms.

@@ -1515,6 +1515,330 @@ pub fn blender_collect_route(hive_slot: u32, move_method: MoveMethod) -> Vec<Tra
     actions
 }
 
+/// Natro Macro `paths/gtb-blue.ahk`, `gtb-red.ahk` and `gtb-mountain.ahk`
+/// (after `nm_gotoRamp`): travel from the hive to a field booster.
+pub fn booster_route(
+    kind: crate::core::boost::BoosterKind,
+    hive_slot: u32,
+    move_method: MoveMethod,
+) -> Vec<TravelAction> {
+    use crate::core::boost::BoosterKind;
+    if kind == BoosterKind::Coconut {
+        return coconut_dis_route(hive_slot);
+    }
+    let mut actions = hive_to_ramp(hive_slot);
+    match (kind, move_method) {
+        (BoosterKind::Blue, MoveMethod::Walk) => actions.extend([
+            walk(BACK_LEFT, 88.875),
+            walk(LEFT, 27.0),
+            wait(50),
+            rotate_left(2),
+            walk(FWD, 50.0),
+        ]),
+        (BoosterKind::Blue, MoveMethod::Cannon) => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            hold(LEFT),
+            wait(700),
+            tap_space(2),
+            wait(4450),
+            release(LEFT),
+            tap(TapKey::Space),
+            wait(1000),
+            rotate_left(2),
+            walk(BACK_LEFT, 4.0),
+            walk(FWD_LEFT, 8.0),
+            walk(FWD, 6.0),
+            walk(BACK, 5.0),
+            walk(RIGHT, 8.0),
+            walk(FWD, 30.0),
+        ]),
+        (BoosterKind::Red, MoveMethod::Walk) => actions.extend([
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 31.5),
+            walk(LEFT, 9.0),
+            walk(BACK, 9.0),
+            walk(LEFT, 58.5),
+            walk(FWD, 49.5),
+            walk(LEFT, 20.25),
+            rotate_right(4),
+            walk(FWD, 60.75),
+            rotate_right(2),
+            walk(BACK, 9.0),
+            walk(BACK_RIGHT, 15.75),
+            walk(LEFT, 29.7),
+            walk(FWD, 11.25),
+            walk(LEFT, 13.5),
+        ]),
+        (BoosterKind::Red, MoveMethod::Cannon) => actions.extend([
+            TravelAction::GoToCannon,
+            TravelAction::HoldTap { key: TapKey::Space },
+            hold(RIGHT),
+            wait(100),
+            TravelAction::ReleaseTap { key: TapKey::Space },
+            advance(2.0),
+            hold(FWD),
+            advance(1.8),
+            release(FWD),
+            advance(30.0),
+            TravelAction::HoldTap { key: TapKey::Space },
+            wait(300),
+            TravelAction::ReleaseTap { key: TapKey::Space },
+            hold(FWD),
+            advance(4.0),
+            release(FWD),
+            advance(3.0),
+            release(RIGHT),
+            rotate_right(2),
+            TravelAction::HoldTap { key: TapKey::Space },
+            wait(100),
+            TravelAction::ReleaseTap { key: TapKey::Space },
+            walk(FWD, 3.0),
+            wait(1000),
+            TravelAction::HoldTap { key: TapKey::Space },
+            hold(RIGHT),
+            wait(100),
+            TravelAction::ReleaseTap { key: TapKey::Space },
+            wait(300),
+            tap(TapKey::Space),
+            release(RIGHT),
+            wait(1000),
+            walk(FWD_RIGHT, 8.0),
+            walk(FWD, 1.0),
+            walk(RIGHT, 6.75),
+            wait(1000),
+            rotate_right(4),
+            wait(100),
+            walk(FWD, 9.0),
+            walk(FWD_LEFT, 3.0),
+            walk(FWD_RIGHT, 5.0),
+        ]),
+        (BoosterKind::Mountain, MoveMethod::Walk) => actions.extend([
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 31.5),
+            walk(LEFT, 9.0),
+            walk(BACK, 9.0),
+            walk(LEFT, 58.5),
+            walk(FWD, 49.5),
+            walk(LEFT, 3.375),
+            walk(FWD, 36.0),
+            walk(RIGHT, 54.0),
+            walk(BACK, 54.0),
+            walk(RIGHT, 58.5),
+            walk(FWD_LEFT, 15.75),
+            walk(FWD, 13.5),
+            rotate_right(4),
+            walk(RIGHT, 27.0),
+            walk(BACK, 18.0),
+            walk(RIGHT, 27.0),
+        ]),
+        (BoosterKind::Mountain, MoveMethod::Cannon) => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            wait(3000),
+            walk(RIGHT, 40.5),
+        ]),
+        (BoosterKind::Coconut, _) => unreachable!(),
+    }
+    match kind {
+        BoosterKind::Blue => actions.extend([
+            tap_hold(TapKey::Space, 100),
+            walk(FWD, 6.0),
+            walk(RIGHT, 5.0),
+            walk(BACK_RIGHT, 9.0),
+            walk(RIGHT, 4.0),
+            walk(LEFT, 2.0),
+            walk(BACK, 21.0),
+            walk(FWD_LEFT, 3.4),
+            walk(LEFT, 16.0),
+        ]),
+        BoosterKind::Red | BoosterKind::Mountain | BoosterKind::Coconut => {}
+    }
+    actions
+}
+
+/// Movement Natro performs after using a field booster: walk 8 tiles away
+/// from the booster, with Red's extra leaderboard-avoidance diagonal.
+pub fn booster_post_use_route(
+    kind: crate::core::boost::BoosterKind,
+    base_speed: f64,
+) -> Vec<TravelAction> {
+    use crate::core::boost::BoosterKind;
+    let mut actions = match kind {
+        BoosterKind::Mountain => vec![walk(LEFT, 8.0)],
+        BoosterKind::Red => vec![walk(BACK, 8.0)],
+        BoosterKind::Blue => vec![walk(RIGHT, 8.0)],
+        BoosterKind::Coconut => Vec::new(),
+    };
+    if kind == BoosterKind::Red {
+        let scaled = ((18.0 / base_speed.max(0.1)) * 1000.0).round() / 1000.0;
+        actions.push(TravelAction::Move {
+            keys: FWD_RIGHT,
+            millis: (2000.0 * scaled).max(0.0) as u64,
+        });
+    }
+    actions
+}
+
+/// Natro Macro `paths/gtc-coconutdis.ahk`.
+pub fn coconut_dis_route(hive_slot: u32) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    actions.extend([
+        TravelAction::HoldTap { key: TapKey::Space },
+        hold(RIGHT),
+        wait(100),
+        TravelAction::ReleaseTap { key: TapKey::Space },
+        advance(2.0),
+        hold(FWD),
+        advance(1.8),
+        release(FWD),
+        advance(30.0),
+        release(RIGHT),
+        TravelAction::HoldTap { key: TapKey::Space },
+        wait(300),
+        TravelAction::ReleaseTap { key: TapKey::Space },
+        walk(RIGHT, 4.0),
+        walk(FWD, 5.0),
+        walk(RIGHT, 3.0),
+        TravelAction::HoldTap { key: TapKey::Space },
+        wait(300),
+        TravelAction::ReleaseTap { key: TapKey::Space },
+        walk(FWD, 6.0),
+        walk(FWD_LEFT, 2.0),
+        walk(FWD, 8.0),
+        hold(FWD_RIGHT),
+        advance(11.0),
+        TravelAction::HoldTap { key: TapKey::Space },
+        release(RIGHT),
+        wait(200),
+        TravelAction::ReleaseTap { key: TapKey::Space },
+        wait(1100),
+        TravelAction::HoldTap { key: TapKey::Space },
+        wait(200),
+        TravelAction::ReleaseTap { key: TapKey::Space },
+        walk(FWD, 4.0),
+        rotate_left(1),
+        walk(FWD, 30.0),
+        wait(100),
+        rotate_right(1),
+        walk(LEFT, 15.7),
+        walk(FWD, 8.0),
+    ]);
+    actions
+}
+
+/// Natro Macro `paths/gtc-stickerstack.ahk`.
+pub fn sticker_stack_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            hold(RIGHT),
+            wait(1200),
+            tap_space(2),
+            release(RIGHT),
+            wait(6000),
+            walk(RIGHT, 22.0),
+            walk(LEFT, 7.0),
+            walk(BACK, 11.0),
+            TravelAction::HoldTap { key: TapKey::Space },
+            hold(BACK),
+            advance(1.5),
+            release(BACK),
+            TravelAction::ReleaseTap { key: TapKey::Space },
+            walk(BACK, 1.5),
+            TravelAction::HoldTap { key: TapKey::Space },
+            hold(BACK),
+            advance(1.5),
+            release(BACK),
+            TravelAction::ReleaseTap { key: TapKey::Space },
+            walk(BACK, 9.0),
+            walk(LEFT, 9.0),
+            wait(2000),
+        ]),
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 31.5),
+            walk(LEFT, 9.0),
+            walk(BACK, 9.0),
+            walk(LEFT, 58.5),
+            walk(FWD, 49.5),
+            walk(BACK_LEFT, 2.25),
+            walk(LEFT, 36.0),
+            rotate_left(2),
+            hold(FWD),
+            TravelAction::HoldTap { key: TapKey::Space },
+            wait(300),
+            TravelAction::ReleaseTap { key: TapKey::Space },
+            wait(500),
+            rotate_right(2),
+            wait(1000),
+            TravelAction::HoldTap { key: TapKey::Space },
+            wait(300),
+            TravelAction::ReleaseTap { key: TapKey::Space },
+            advance(6.0),
+            release(FWD),
+            walk(RIGHT, 6.0),
+            walk(FWD, 7.0),
+            walk(LEFT, 6.0),
+            walk(RIGHT, 3.0),
+            walk(FWD, 32.0),
+            walk(BACK, 4.0),
+            walk(LEFT, 8.0),
+            tap_hold(TapKey::Space, 100),
+            walk(LEFT, 4.0),
+            wait(500),
+            tap_hold(TapKey::Space, 100),
+            walk(LEFT, 6.0),
+            rotate_right(4),
+            walk(FWD, 12.0),
+            tap_hold(TapKey::Space, 100),
+            walk(FWD_LEFT, 14.0),
+            walk(FWD, 3.0),
+        ]),
+    }
+    actions
+}
+
+/// Natro Macro `paths/gtc-stickerPrinter.ahk`.
+pub fn sticker_printer_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 31.0),
+            walk(LEFT, 7.8),
+            walk(BACK, 10.0),
+            walk(RIGHT, 5.0),
+            walk(FWD, 1.5),
+            walk(LEFT, 60.0),
+            walk(RIGHT, 3.75),
+            walk(FWD, 85.0),
+            walk(RIGHT, 45.0),
+            walk(BACK, 50.0),
+            walk(RIGHT, 60.0),
+            walk(FWD_LEFT, 15.75),
+            walk(FWD, 18.0),
+            rotate_right(4),
+            walk(LEFT, 31.0),
+            walk(BACK, 3.0),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            wait(4000),
+            walk(LEFT, 31.0),
+            walk(BACK, 3.0),
+        ]),
+    }
+    actions
+}
+
 /// Natro Macro `paths/gtc-WindShrine.ahk`: from the hive/ramp to the Wind
 /// Shrine donation dialog.
 pub fn wind_shrine_route(hive_slot: u32) -> Vec<TravelAction> {
@@ -2943,5 +3267,70 @@ mod tests {
             action,
             TravelAction::Move { keys, .. } if *keys == [MovementKey::A]
         )));
+    }
+
+    #[test]
+    fn boost_and_sticker_routes_match_natro_path_shape() {
+        use super::{
+            booster_post_use_route, booster_route, coconut_dis_route, sticker_printer_route,
+            sticker_stack_route,
+        };
+        use crate::core::boost::BoosterKind;
+        for kind in [BoosterKind::Blue, BoosterKind::Red, BoosterKind::Mountain] {
+            for move_method in MoveMethod::ALL {
+                let route = booster_route(kind, 3, move_method);
+                assert_eq!(&route[..2], &hive_to_ramp(3)[..]);
+                assert_eq!(
+                    route
+                        .iter()
+                        .filter(|action| **action == TravelAction::GoToCannon)
+                        .count(),
+                    usize::from(move_method == MoveMethod::Cannon)
+                );
+            }
+            let post = booster_post_use_route(kind, 28.0);
+            assert!(!post.is_empty());
+        }
+        assert!(
+            booster_post_use_route(BoosterKind::Red, 28.0)
+                .iter()
+                .any(|action| { matches!(action, TravelAction::Move { .. }) })
+        );
+        assert!(
+            booster_post_use_route(BoosterKind::Blue, 28.0)
+                .iter()
+                .any(|action| {
+                    matches!(action, TravelAction::Walk { keys, .. } if *keys == [MovementKey::D])
+                })
+        );
+        assert!(
+            booster_post_use_route(BoosterKind::Mountain, 28.0)
+                .iter()
+                .any(|action| {
+                    matches!(action, TravelAction::Walk { keys, .. } if *keys == [MovementKey::A])
+                })
+        );
+        let coconut = coconut_dis_route(3);
+        assert_eq!(&coconut[..2], &hive_to_ramp(3)[..]);
+        for move_method in MoveMethod::ALL {
+            let stack = sticker_stack_route(3, move_method);
+            assert_eq!(&stack[..2], &hive_to_ramp(3)[..]);
+            assert_eq!(
+                stack
+                    .iter()
+                    .filter(|action| **action == TravelAction::GoToCannon)
+                    .count(),
+                usize::from(move_method == MoveMethod::Cannon)
+            );
+            let printer = sticker_printer_route(3, move_method);
+            assert_eq!(&printer[..2], &hive_to_ramp(3)[..]);
+            assert_eq!(
+                printer
+                    .iter()
+                    .filter(|action| **action == TravelAction::GoToCannon)
+                    .count(),
+                usize::from(move_method == MoveMethod::Cannon)
+            );
+        }
     }
 }

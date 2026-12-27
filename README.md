@@ -172,9 +172,12 @@ HUD at Display Scale 100% as the rest of the macro and require `grim`.
 
 The main window mirrors Natro Macro's tab layout: **Gather**, **Collect/Kill**
 (with Collect/Kill sub-tabs), **Boost**, **Quests**, **Planters**, **Status**,
-**Settings**, **Misc** and **Credits**. The not-yet-ported tabs are present as
+**Settings**, **Misc** and **Credits**. The Boost tab is ported as described
+above (including the Sticker printer controls in its Stickers group); the
+remaining not-yet-ported tabs and Collect/Kill features are present as
 placeholders so the structure matches Natro while the remaining features are
-ported.
+ported. The Collect tab's **Coconut** dispenser checkbox is enabled because
+Boost Chaser can turn it on.
 
 Blender slots are configured on **Collect/Kill → Collect**, and Wind Shrine
 slots on **Boost**, exactly as in Natro Macro. **Planters** has the **Show
@@ -196,6 +199,72 @@ boundary it checks due Blender and Wind Shrine timers, travels with Natro's
 crafting/donation interaction and Shrine loot sweep as Natro before returning
 to the gather field. The rest of Natro's separate timer submacro (monsters,
 status and the other collect tasks) is outside this slice.
+
+## Boosts
+
+The **Boost** page ports Natro Macro's Boost tab:
+
+- **Field Boost** — three cyclic booster slots (`None`, `Blue`, `Red`,
+  `Mountain`); each color can only be selected once and choosing `None` in an
+  earlier slot disables and clears the later slots, exactly like
+  `nm_FieldBooster`. **Separate By** sets the minimum separation in minutes
+  between booster trips (0–60 in five-minute steps, default 15). **Gather in
+  Boosted Field** enables Natro's Boost Chaser: before each gather cycle the
+  helper scans the top boost strip for a boosted field in Natro's order
+  (Blue, Mountain Top, Red, Coconut, then Mountain Top) and gathers there with
+  that field's saved/built-in `FieldDefault` settings. **Select Boosted Gather
+  Fields** opens the 16-checkbox dialog (Blue, Mountain top, Coconut and Red
+  groups; default all checked except Coconut). Enabling Coconut while Boost
+  Chaser is on automatically enables **Coconut** on the Collect tab's
+  Dispensers section and shows Natro's notice — the Coconut dispenser then
+  travels on its four-hour cooldown when Boost Chaser is not handling it.
+- **Hotbar Slots** — slots 2–7 each have Natro's condition list (`Never`,
+  `Always`, `At Hive`, `Gathering`, `Attacking`, `Microconverter`,
+  `Whirligig`, `Enzymes`, `GatherStart`, `Snowflake`), a per-slot interval in
+  seconds (1–99999, default 900), and for `Snowflake` an "Until" buff-percent
+  threshold (1–100). `Always`/`At Hive`/`Gathering`/`GatherStart`/`Snowflake`
+  press the slot key on their schedule; `GatherStart` adds Natro's extra 10 s
+  offset when its interval is 10 s or less. `Microconverter` is used instead
+  of returning to the hive while the backpack is full (30 s cooldown),
+  `Whirligig` tries Natro's hotbar whirligig return at the end of a field
+  session, and `Snowflake` checks the top-strip science/snowflake icons and
+  only uses the slot while the detected Snowflake amount is below the
+  configured maximum. `LastHotkey`, `LastMicroConverter`, `LastWhirligig` and
+  the remaining Natro timestamps persist in the account settings.
+- **Auto Field Boost** — the button opens Natro's dialog.
+  Activating asks for Natro's warning and resets `AFBdiceUsed` /
+  `AFBglitterUsed`, turns off Boost Chaser (the two features are mutually
+  exclusive), and starts the hours counter; cancelling leaves it off.
+  Re-buff interval choices are 8–15 minutes in 0.5-minute steps (default
+  12.5). Dice, Glitter and Free Field Boosters can be enabled independently,
+  with Dice/Glitter hotbar slots 2–7; the helper uses the free field booster
+  first, rerolls Dice until the field is boosted, alternates Dice/Glitter to
+  stack `FieldBoostStacks`, and tracks `FieldLastBoosted`,
+  `FieldLastBoostedBy` and `FieldNextBoostedBy`. Deactivation limits can cap
+  Dice uses, Glitter uses and elapsed hours; Reset Used buttons zero the
+  counters, and hitting a limit disables the corresponding item/feature just
+  as in Natro. Every help button has Natro's explanation text.
+- **Stickers** — **Sticker Stack** uses `Tickets` (default), `Sticker` or
+  `Sticker+Tickets` with Natro's confirmation when switching away from
+  Tickets, a timer mode of **Detect** (reads the stack boost timer from the
+  dialog with the Natro pixel templates, default) or a custom timer
+  (900–86400 s), and Hive/Cub/Voucher skin confirmations. At the Sticker Stack
+  it detects the timer, selects a Sticker/Skin/Voucher or Tickets, handles
+  Natro's Yes/No prompts (including the too-many-prompts and no-tickets
+  errors) and disables itself when no items remain. **Sticker Printer**
+  selects a Basic/Silver/Gold/Diamond/Mythic egg and collects on Natro's
+  one-hour cooldown, detects the cooldown message, handles the confirm/Yes
+  prompts, disables itself when no eggs remain, and waits for the print.
+- **Wind Shrine** — the existing two-slot Natro donation workflow described
+  below.
+
+Sticker Stack/Printer actions run from the collect boundary like Natro's
+`nm_Collect`/`nm_Boost`, and booster trips/re-buff checks run while gathering.
+The optional `boost_settings` helper/control token carries all of these
+settings, counters and timestamps, so a running helper and the GUI share the
+same per-account state. HUD templates for the boost strip, Sticker Stack
+digits/icons, Sticker Printer CD/confirm markers, buff digits, Snowflake icon,
+Whirligig icon and science buff are embedded from Natro's `nm_image_assets`.
 
 ## Sprinklers
 
@@ -287,7 +356,10 @@ Wayland session:
    (field, pattern shape/size/reps/invert, Until Mins/Pack%, To Hive By, Rotate
    Camera, Sprinkler Location/Distance, Drift Comp; slots 2–3 may be None) and
    choose **Move method** and **Sprinkler type**. Configure
-   Blender on **Collect/Kill → Collect** and Wind Shrine on **Boost**. On the
+   Blender on **Collect/Kill → Collect**, and the Boost-tab Boosters, Hotbar
+   Slots, Auto Field Boost, Stickers and Wind Shrine on **Boost** (enable the
+   Collect tab's **Coconut** option if you want the Coconut dispenser without
+   Boost Chaser, or let Boost Chaser enable it for you). On the
    **Planters** page choose Off/Automatic/Manual, configure priorities, allowed
    planters/fields and manual cycles. Use **Show Timers (F5)** for the
    planter/Blender/Wind Shrine timer window. Keys follow one another without any
@@ -306,7 +378,8 @@ beecro --gather <WAYLAND_DISPLAY> <base_speed> <pattern> \
        [hive_slot] [ocr_interval_ms] [full_percent] [on|off] [field] [sprinkler] \
        [sensitivity] [move_method] [hive_bees] [pattern_size] [pattern_reps] \
        [facing_corner] [invert_fb] [invert_lr] [account] [return_method] \
-       [planter_settings] [rotation] [field_defaults] [current_slot]
+       [planter_settings] [rotation] [field_defaults] [current_slot] \
+       [boost_settings]
 ```
 
 For example, `beecro --gather wayland-1 32.2 Snake 6 5000 100 off
@@ -329,10 +402,11 @@ number (default `1`) tags every log line as `[Account <n>]`; return methods
 are `Walk` (default) and `Reset`; the optional comma-separated
 `planter_settings` token is the encoded planter configuration written by the
 **Planters** page (omitted means planter mode Off with Natro's defaults); the
-final optional `rotation`, `field_defaults` and `current_slot` tokens are the
-encoded three-row Gather rotation, saved per-field defaults and active rotation
-row written by the **Gather** page (omitted means one row built from the fields
-above).
+final optional `rotation`, `field_defaults`, `current_slot` and
+`boost_settings` tokens are the encoded three-row Gather rotation, saved
+per-field defaults, active rotation row and Boost-tab settings/counters written
+by the **Gather** and **Boost** pages (omitted means one row built from the
+fields above and Natro's Boost defaults).
 
 Log lines are written to stderr with a local timestamp, level and account
 scope, for example:
@@ -342,10 +416,15 @@ scope, for example:
 ```
 
 Pattern legs are not clipped to a field rectangle. Screen inspection is used
-for the Pollen counter, speed-buff strip, cannon/hive prompts, and the
+for the Pollen counter, speed-buff strip, cannon/hive prompts, boost strip
+templates/colors, Sticker Stack timer and sticker icons, Sticker Printer
+cooldown/confirm markers, Snowflake/science buffs, Whirligig icon, and the
 configured planter checks (nectar bars, inventory/planter templates, dialogs,
 planter status images and the planter progress bar). Movement, full-backpack
-reset/travel and planter actions remain driven by the configured options.
+reset/travel and planter actions remain driven by the configured options. The
+Natro balloon conversion workflow (where the `Enzymes` hotbar key acts) is not
+part of beecro's conversion yet; the Enzymes slot is stored in the Boost
+config for compatibility.
 
 ## Credits and license
 

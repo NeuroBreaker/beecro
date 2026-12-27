@@ -427,6 +427,10 @@ pub fn build_page(
             let rotation = [slots[0].read(), slots[1].read(), slots[2].read()];
             let current = config.borrow();
             let planter = current.planter.clone();
+            let mut boost = current.boost.clone();
+            if let Some(disk) = GatherConfig::load_settings(account) {
+                boost.copy_runtime_from(&disk.boost);
+            }
             let current_slot = {
                 let slot = current.current_slot.min(2) as usize;
                 if rotation[slot].field.is_some() {
@@ -448,6 +452,7 @@ pub fn build_page(
                 rotation[0].pattern,
             )
             .with_planter(planter)
+            .with_boost(boost)
             .with_custom_field_defaults(custom_defaults)
             .with_move_method(
                 move_method

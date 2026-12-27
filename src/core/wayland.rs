@@ -88,8 +88,15 @@ pub enum TapKey {
     E,
     Space,
     One,
+    Two,
+    Three,
+    Four,
+    Five,
+    Six,
+    Seven,
     Comma,
     Period,
+    I,
     O,
     PageUp,
     PageDown,
@@ -111,8 +118,15 @@ struct Keycodes {
     e: u32,
     space: u32,
     one: u32,
+    two: u32,
+    three: u32,
+    four: u32,
+    five: u32,
+    six: u32,
+    seven: u32,
     comma: u32,
     period: u32,
+    i: u32,
     o: u32,
     page_up: u32,
     page_down: u32,
@@ -143,14 +157,21 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         xkb::Keysym::from_char('e'),
         xkb::Keysym::space,
         xkb::Keysym::from_char('1'),
+        xkb::Keysym::from_char('2'),
+        xkb::Keysym::from_char('3'),
+        xkb::Keysym::from_char('4'),
+        xkb::Keysym::from_char('5'),
+        xkb::Keysym::from_char('6'),
+        xkb::Keysym::from_char('7'),
         xkb::Keysym::comma,
         xkb::Keysym::period,
+        xkb::Keysym::from_char('i'),
         xkb::Keysym::from_char('o'),
         xkb::Keysym::Page_Up,
         xkb::Keysym::Page_Down,
         xkb::Keysym::Shift_L,
     ];
-    let mut found = [None; 16];
+    let mut found = [None; 23];
     let state = xkb::State::new(&keymap);
 
     for raw in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
@@ -174,8 +195,15 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         e: codes.next().context("keymap has no E key")?,
         space: codes.next().context("keymap has no space key")?,
         one: codes.next().context("keymap has no 1 key")?,
+        two: codes.next().context("keymap has no 2 key")?,
+        three: codes.next().context("keymap has no 3 key")?,
+        four: codes.next().context("keymap has no 4 key")?,
+        five: codes.next().context("keymap has no 5 key")?,
+        six: codes.next().context("keymap has no 6 key")?,
+        seven: codes.next().context("keymap has no 7 key")?,
         comma: codes.next().context("keymap has no comma key")?,
         period: codes.next().context("keymap has no period key")?,
+        i: codes.next().context("keymap has no I key")?,
         o: codes.next().context("keymap has no O key")?,
         page_up: codes.next().context("keymap has no Page Up key")?,
         page_down: codes.next().context("keymap has no Page Down key")?,
@@ -316,8 +344,15 @@ impl InputBackend {
             TapKey::E => self.keycodes.e,
             TapKey::Space => self.keycodes.space,
             TapKey::One => self.keycodes.one,
+            TapKey::Two => self.keycodes.two,
+            TapKey::Three => self.keycodes.three,
+            TapKey::Four => self.keycodes.four,
+            TapKey::Five => self.keycodes.five,
+            TapKey::Six => self.keycodes.six,
+            TapKey::Seven => self.keycodes.seven,
             TapKey::Comma => self.keycodes.comma,
             TapKey::Period => self.keycodes.period,
+            TapKey::I => self.keycodes.i,
             TapKey::O => self.keycodes.o,
             TapKey::PageUp => self.keycodes.page_up,
             TapKey::PageDown => self.keycodes.page_down,
@@ -647,7 +682,19 @@ mod tests {
             ),
             (9, 27, 36, 26, 65, 10, 59)
         );
+        assert_eq!(
+            (
+                codes.two,
+                codes.three,
+                codes.four,
+                codes.five,
+                codes.six,
+                codes.seven
+            ),
+            (11, 12, 13, 14, 15, 16)
+        );
         assert_eq!(codes.period, 60);
+        assert_eq!(codes.i, 31);
         assert_eq!(codes.o, 32);
         assert_eq!(codes.page_up, 112);
         assert_eq!(codes.page_down, 117);
@@ -673,7 +720,19 @@ mod tests {
             ),
             (1, 19, 28, 18, 57, 51)
         );
+        assert_eq!(
+            (
+                evdev_keycode(codes.two),
+                evdev_keycode(codes.three),
+                evdev_keycode(codes.four),
+                evdev_keycode(codes.five),
+                evdev_keycode(codes.six),
+                evdev_keycode(codes.seven),
+            ),
+            (3, 4, 5, 6, 7, 8)
+        );
         assert_eq!(evdev_keycode(codes.period), 52);
+        assert_eq!(evdev_keycode(codes.i), 23);
         assert_eq!(evdev_keycode(codes.o), 24);
         assert_eq!(evdev_keycode(codes.page_up), 104);
         assert_eq!(evdev_keycode(codes.page_down), 109);

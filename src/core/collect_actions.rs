@@ -14,6 +14,7 @@ use anyhow::Result;
 
 use super::{
     blender_shrine::BlenderShrineState,
+    boost::parse_sticker_stack_digits,
     buffs::SpeedMonitor,
     config::GatherConfig,
     gather::{
@@ -83,6 +84,15 @@ impl<'a> CollectActions<'a> {
             log_warn!(
                 self.config.account,
                 "could not save Blender/Wind Shrine state: {error:#}"
+            );
+        }
+    }
+
+    fn save_config(&self) {
+        if let Err(error) = self.config.save_settings_runtime(self.config.account) {
+            log_warn!(
+                self.config.account,
+                "could not save boost settings: {error:#}"
             );
         }
     }
@@ -201,6 +211,7 @@ impl<'a> CollectActions<'a> {
             self.config,
             self.speed,
             actions,
+            None,
             &is_interrupted,
         )
     }
@@ -481,8 +492,354 @@ impl<'a> CollectActions<'a> {
         self.save_state();
         Ok(true)
     }
+
+    fn run_sticker_printer(&mut self) -> Result<bool> {
+        let (width, height) = self.screen_dims()?;
+        let width_i = width as i64;
+        let height_i = height as i64;
+        let cx = width_i / 2;
+        let mid_y = (height as f64 * 0.4).floor() as i64;
+        let printer_region = region(cx + 150, mid_y + 160, 100, 60);
+        let yes_region = region(cx - 250, height_i / 2 - 52, 500, 150);
+
+        'attempts: for _attempt in 1..=2 {
+            if self.interrupted() {
+                return Ok(false);
+            }
+            if !self.reset_to_hive()? {
+                return Ok(false);
+            }
+            let actions =
+                route::sticker_printer_route(self.config.hive_slot, self.config.move_method);
+            if !self.travel(actions, true)? || self.interrupted() {
+                return Ok(false);
+            }
+            if !self.e_button_visible()? {
+                continue;
+            }
+            if !self.press_e()? || self.wait_ms(500) {
+                return Ok(false);
+            }
+            if self
+                .find_template("stickerprinterCD.png", printer_region, 10, 1)?
+                .is_some()
+            {
+                log_info!(self.config.account, "Sticker Printer on Cooldown");
+                if self.wait_ms(500) {
+                    return Ok(false);
+                }
+                let _ = self.press_e()?;
+                break 'attempts;
+            }
+            let egg = self.config.boost.sticker_printer_egg;
+            if !self.move_then_click(cx + egg.x_offset(), mid_y - 20, width, height, 200)? {
+                return Ok(false);
+            }
+            if self.wait_ms(200) {
+                return Ok(false);
+            }
+            if self
+                .find_template("stickerprinterConfirm.png", printer_region, 10, 1)?
+                .is_none()
+            {
+                log_warn!(
+                    self.config.account,
+                    "No Eggs left in inventory!\nSticker Printer has been disabled."
+                );
+                self.config.boost.sticker_printer_check = false;
+                self.save_config();
+                if self.wait_ms(500) {
+                    return Ok(false);
+                }
+                let _ = self.press_e()?;
+                break 'attempts;
+            }
+            if !self.move_then_click(cx + 225, mid_y + 195, width, height, 200)? {
+                return Ok(false);
+            }
+            let mut clicked_yes = 0;
+            for iteration in 1..=16 {
+                if self.wait_ms(250) || self.interrupted() {
+                    return Ok(false);
+                }
+                if let Some((x, y)) = self.find_template("yes.png", yes_region, 2, 2)? {
+                    if !self.move_then_click(x as i64 - 50, y as i64, width, height, 150)? {
+                        return Ok(false);
+                    }
+                    if self.wait_ms(100) {
+                        return Ok(false);
+                    }
+                    clicked_yes += 1;
+                } else if clicked_yes > 0 {
+                    break;
+                }
+                if iteration == 16 {
+                    break;
+                }
+            }
+            if self.wait_ms(8000) {
+                return Ok(false);
+            }
+            log_info!(
+                self.config.account,
+                "Collected Sticker Printer ({} Egg)",
+                egg.as_str()
+            );
+            break 'attempts;
+        }
+        if self.config.boost.sticker_printer_check {
+            self.config.boost.last_sticker_printer = now_unix();
+            self.save_config();
+        }
+        Ok(true)
+    }
+
+    fn run_sticker_stack(&mut self) -> Result<bool> {
+        let (width, height) = self.screen_dims()?;
+        let width_i = width as i64;
+        let height_i = height as i64;
+        let cx = width_i / 2;
+        let mid_y = (height as f64 * 0.4).floor() as i64;
+        let base_x = cx - 275;
+        let stack_region = region(base_x, mid_y, 550, 220);
+        let yes_region = region(cx - 250, height_i / 2 - 52, 500, 150);
+
+        'attempts: for _attempt in 1..=2 {
+            if self.interrupted() {
+                return Ok(false);
+            }
+            if !self.reset_to_hive()? {
+                return Ok(false);
+            }
+            let actions =
+                route::sticker_stack_route(self.config.hive_slot, self.config.move_method);
+            if !self.travel(actions, true)? || self.interrupted() {
+                return Ok(false);
+            }
+            if !self.e_button_visible()? {
+                continue;
+            }
+            if !self.press_e()? || self.wait_ms(500) {
+                return Ok(false);
+            }
+
+            let item = self.config.boost.sticker_stack_item;
+            let hive_enabled = self.config.boost.sticker_stack_hive;
+            let cub_enabled = self.config.boost.sticker_stack_cub;
+            let voucher_enabled = self.config.boost.sticker_stack_voucher;
+            let detect_mode = self.config.boost.sticker_stack_mode == 0;
+            let (detected_time, sticker) = self.with_screen(|ppm, _, _| {
+                let close_area = SearchRegion {
+                    x: stack_region.x + 275,
+                    y: stack_region.y,
+                    width: 275,
+                    height: 45,
+                };
+                let mut detected_time = None;
+                if let Some((close_x, _)) = ocr::find_template_in_ppm(
+                    ppm,
+                    "stickerstackdigit_close.png",
+                    close_area,
+                    20,
+                    1,
+                )? {
+                    let digit_area = SearchRegion {
+                        x: close_x,
+                        y: stack_region.y,
+                        width: (stack_region.x + stack_region.width).saturating_sub(close_x),
+                        height: 45,
+                    };
+                    let mut digits: std::collections::BTreeMap<usize, u8> =
+                        std::collections::BTreeMap::new();
+                    for digit in (0..=9_u8).rev() {
+                        let name = format!("stickerstackdigit{digit}.png");
+                        for (x, _) in ocr::find_all_templates_in_ppm(ppm, &name, digit_area, 20)? {
+                            digits.insert(x, digit);
+                        }
+                    }
+                    let pairs: Vec<(usize, u8)> = digits.into_iter().collect();
+                    detected_time = parse_sticker_stack_digits(&pairs);
+                }
+
+                let sticker_area = SearchRegion {
+                    x: stack_region.x,
+                    y: stack_region.y,
+                    width: 275,
+                    height: 220,
+                };
+                let mut sticker: Option<(&'static str, usize, usize)> = None;
+                if item.uses_stickers() {
+                    if let Some((x, y)) =
+                        ocr::find_template_in_ppm(ppm, "stickernormal.png", sticker_area, 25, 1)?
+                    {
+                        sticker = Some(("Sticker", x, y));
+                    } else if let Some((x, y)) =
+                        ocr::find_template_in_ppm(ppm, "stickernormalalt.png", sticker_area, 25, 1)?
+                    {
+                        sticker = Some(("Sticker", x, y));
+                    } else if hive_enabled
+                        && let Some((x, y)) =
+                            ocr::find_template_in_ppm(ppm, "stickerhive.png", sticker_area, 25, 1)?
+                    {
+                        sticker = Some(("Hive Skin", x, y));
+                    } else if cub_enabled
+                        && let Some((x, y)) =
+                            ocr::find_template_in_ppm(ppm, "stickercub.png", sticker_area, 25, 1)?
+                    {
+                        sticker = Some(("Cub Skin", x, y));
+                    } else if voucher_enabled
+                        && let Some((x, y)) = ocr::find_template_in_ppm(
+                            ppm,
+                            "stickervoucher.png",
+                            sticker_area,
+                            25,
+                            1,
+                        )?
+                    {
+                        sticker = Some(("Voucher", x, y));
+                    }
+                }
+                Ok((detected_time, sticker))
+            })?;
+
+            if let Some(time) = detected_time {
+                log_info!(
+                    self.config.account,
+                    "Stack Boost Time: {}",
+                    crate::core::blender_shrine::timer_duration(i64::from(time))
+                );
+                if detect_mode {
+                    self.config.boost.sticker_stack_timer = time;
+                }
+            } else {
+                log_warn!(self.config.account, "Unable to detect Stack Boost time!");
+            }
+
+            let stack_label;
+            if let Some((label, pos_x, pos_y)) = sticker {
+                stack_label = label.to_owned();
+                log_info!(self.config.account, "Stacking {label}");
+                if detect_mode {
+                    self.config.boost.sticker_stack_timer = self
+                        .config
+                        .boost
+                        .sticker_stack_timer
+                        .saturating_add(10)
+                        .min(86_400);
+                }
+                if !self.move_then_click(
+                    pos_x as i64 + 26,
+                    pos_y as i64 - 10,
+                    width,
+                    height,
+                    100,
+                )? {
+                    return Ok(false);
+                }
+            } else if item.uses_tickets() {
+                stack_label = "Tickets".to_owned();
+                log_info!(self.config.account, "Stacking Tickets");
+                if !self.move_then_click(cx + 105, mid_y - 78, width, height, 100)? {
+                    return Ok(false);
+                }
+            } else {
+                log_warn!(
+                    self.config.account,
+                    "No Stickers left to stack!\nSticker Stack has been disabled."
+                );
+                self.config.boost.sticker_stack_check = false;
+                self.save_config();
+                if self.wait_ms(500) {
+                    return Ok(false);
+                }
+                let _ = self.press_e()?;
+                break 'attempts;
+            }
+
+            let mut clicked_yes = 0;
+            let mut abort = false;
+            for iteration in 1..=16 {
+                if self.wait_ms(250) || self.interrupted() {
+                    return Ok(false);
+                }
+                if let Some((x, y)) = self.find_template("yes.png", yes_region, 2, 2)? {
+                    if !self.move_then_click(x as i64 - 50, y as i64, width, height, 150)? {
+                        return Ok(false);
+                    }
+                    if self.wait_ms(100) {
+                        return Ok(false);
+                    }
+                    clicked_yes += 1;
+                    if clicked_yes >= 4 && !stack_label.contains("Skin") && stack_label != "Voucher"
+                    {
+                        log_warn!(self.config.account, "Yes/No appeared too many times!");
+                        if self.wait_ms(500) {
+                            return Ok(false);
+                        }
+                        let _ = self.press_e()?;
+                        abort = true;
+                        break;
+                    }
+                } else if clicked_yes > 0 {
+                    break;
+                } else if iteration == 16 {
+                    log_warn!(
+                        self.config.account,
+                        "No Tickets left to use!\nSticker Stack has been disabled."
+                    );
+                    self.config.boost.sticker_stack_check = false;
+                    self.save_config();
+                    if self.wait_ms(500) {
+                        return Ok(false);
+                    }
+                    let _ = self.press_e()?;
+                    abort = true;
+                    break;
+                }
+            }
+            if abort {
+                break 'attempts;
+            }
+            if self.wait_ms(2000) {
+                return Ok(false);
+            }
+            log_info!(self.config.account, "Collected Sticker Stack");
+            break 'attempts;
+        }
+        if self.config.boost.sticker_stack_check {
+            self.config.boost.last_sticker_stack = now_unix();
+            self.save_config();
+        }
+        Ok(true)
+    }
+
+    fn run_coconut_dis(&mut self) -> Result<bool> {
+        for _attempt in 1..=2 {
+            if self.interrupted() {
+                return Ok(false);
+            }
+            if !self.reset_to_hive()? {
+                return Ok(false);
+            }
+            let actions = route::coconut_dis_route(self.config.hive_slot);
+            if !self.travel(actions, true)? || self.interrupted() {
+                return Ok(false);
+            }
+            if self.e_button_visible()? {
+                if !self.press_e()? || self.wait_ms(500) {
+                    return Ok(false);
+                }
+                log_info!(self.config.account, "Collected Coconut Dispenser");
+                break;
+            }
+        }
+        self.config.boost.last_coconut_dis = now_unix();
+        self.save_config();
+        Ok(true)
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_collect_tick(
     input: &mut InputBackend,
     ocr: &mut OcrMonitor,
@@ -491,6 +848,7 @@ pub(crate) fn run_collect_tick(
     speed: &SpeedMonitor,
     stop: &AtomicBool,
     idle: &AtomicBool,
+    boost_interrupt: bool,
 ) -> Result<CollectTick> {
     if interrupted(stop, idle) {
         return Ok(CollectTick {
@@ -510,7 +868,7 @@ pub(crate) fn run_collect_tick(
     }
     let mut changed = false;
 
-    if state.blender_due(now_unix()) {
+    if !boost_interrupt && state.blender_due(now_unix()) {
         ocr.deactivate();
         input.release_all()?;
         let mut actions = CollectActions {
@@ -524,6 +882,113 @@ pub(crate) fn run_collect_tick(
             state: &mut state,
         };
         let finished = actions.run_blender()?;
+        actions.input.release_all()?;
+        changed = true;
+        if !finished {
+            return Ok(CollectTick {
+                changed,
+                interrupted: true,
+            });
+        }
+    }
+
+    if interrupted(stop, idle) {
+        return Ok(CollectTick {
+            changed,
+            interrupted: true,
+        });
+    }
+
+    let now = now_unix();
+    let coconut_due = !boost_interrupt
+        && config.boost.coconut_dis_check
+        && now.saturating_sub(config.boost.last_coconut_dis) > 14_400
+        && !(config.boost.booster_checks.check(route::FieldKind::Coconut)
+            && config.boost.boost_chaser_check);
+    if coconut_due {
+        ocr.deactivate();
+        input.release_all()?;
+        let mut actions = CollectActions {
+            input,
+            ocr,
+            ocr_armed,
+            config,
+            speed,
+            stop,
+            idle,
+            state: &mut state,
+        };
+        let finished = actions.run_coconut_dis()?;
+        actions.input.release_all()?;
+        changed = true;
+        if !finished {
+            return Ok(CollectTick {
+                changed,
+                interrupted: true,
+            });
+        }
+    }
+
+    if interrupted(stop, idle) {
+        return Ok(CollectTick {
+            changed,
+            interrupted: true,
+        });
+    }
+
+    let now = now_unix();
+    if !boost_interrupt
+        && config.boost.sticker_printer_check
+        && now.saturating_sub(config.boost.last_sticker_printer) > 3_600
+    {
+        ocr.deactivate();
+        input.release_all()?;
+        let mut actions = CollectActions {
+            input,
+            ocr,
+            ocr_armed,
+            config,
+            speed,
+            stop,
+            idle,
+            state: &mut state,
+        };
+        let finished = actions.run_sticker_printer()?;
+        actions.input.release_all()?;
+        changed = true;
+        if !finished {
+            return Ok(CollectTick {
+                changed,
+                interrupted: true,
+            });
+        }
+    }
+
+    if interrupted(stop, idle) {
+        return Ok(CollectTick {
+            changed,
+            interrupted: true,
+        });
+    }
+
+    let now = now_unix();
+    if config.boost.sticker_stack_check
+        && now.saturating_sub(config.boost.last_sticker_stack)
+            > i64::from(config.boost.sticker_stack_timer)
+    {
+        ocr.deactivate();
+        input.release_all()?;
+        let mut actions = CollectActions {
+            input,
+            ocr,
+            ocr_armed,
+            config,
+            speed,
+            stop,
+            idle,
+            state: &mut state,
+        };
+        let finished = actions.run_sticker_stack()?;
         actions.input.release_all()?;
         changed = true;
         if !finished {

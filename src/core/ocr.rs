@@ -742,6 +742,158 @@ fn template_png(name: &str) -> Option<&'static [u8]> {
         "SwirledWax.png" => include_bytes!("../../resources/images/shrine/SwirledWax.png"),
         "TropicalDrink.png" => include_bytes!("../../resources/images/shrine/TropicalDrink.png"),
         "Turpentine.png" => include_bytes!("../../resources/images/shrine/Turpentine.png"),
+        "boost_bamboo0.png" => include_bytes!("../../resources/images/boost/boost_bamboo0.png"),
+        "boost_bamboo1.png" => include_bytes!("../../resources/images/boost/boost_bamboo1.png"),
+        "boost_bamboo3.png" => include_bytes!("../../resources/images/boost/boost_bamboo3.png"),
+        "boost_blueflower0.png" => {
+            include_bytes!("../../resources/images/boost/boost_blueflower0.png")
+        }
+        "boost_blueflower1.png" => {
+            include_bytes!("../../resources/images/boost/boost_blueflower1.png")
+        }
+        "boost_blueflower3.png" => {
+            include_bytes!("../../resources/images/boost/boost_blueflower3.png")
+        }
+        "boost_cactus0.png" => include_bytes!("../../resources/images/boost/boost_cactus0.png"),
+        "boost_cactus1.png" => include_bytes!("../../resources/images/boost/boost_cactus1.png"),
+        "boost_cactus3.png" => include_bytes!("../../resources/images/boost/boost_cactus3.png"),
+        "boost_clover0.png" => include_bytes!("../../resources/images/boost/boost_clover0.png"),
+        "boost_clover1.png" => include_bytes!("../../resources/images/boost/boost_clover1.png"),
+        "boost_clover3.png" => include_bytes!("../../resources/images/boost/boost_clover3.png"),
+        "boost_coconut0.png" => include_bytes!("../../resources/images/boost/boost_coconut0.png"),
+        "boost_coconut1.png" => include_bytes!("../../resources/images/boost/boost_coconut1.png"),
+        "boost_coconut3.png" => include_bytes!("../../resources/images/boost/boost_coconut3.png"),
+        "boost_dandelion0.png" => {
+            include_bytes!("../../resources/images/boost/boost_dandelion0.png")
+        }
+        "boost_dandelion1.png" => {
+            include_bytes!("../../resources/images/boost/boost_dandelion1.png")
+        }
+        "boost_dandelion3.png" => {
+            include_bytes!("../../resources/images/boost/boost_dandelion3.png")
+        }
+        "boost_mountaintop0.png" => {
+            include_bytes!("../../resources/images/boost/boost_mountaintop0.png")
+        }
+        "boost_mountaintop1.png" => {
+            include_bytes!("../../resources/images/boost/boost_mountaintop1.png")
+        }
+        "boost_mountaintop3.png" => {
+            include_bytes!("../../resources/images/boost/boost_mountaintop3.png")
+        }
+        "boost_mushroom0.png" => include_bytes!("../../resources/images/boost/boost_mushroom0.png"),
+        "boost_mushroom1.png" => include_bytes!("../../resources/images/boost/boost_mushroom1.png"),
+        "boost_mushroom3.png" => include_bytes!("../../resources/images/boost/boost_mushroom3.png"),
+        "boost_pepper0.png" => include_bytes!("../../resources/images/boost/boost_pepper0.png"),
+        "boost_pepper1.png" => include_bytes!("../../resources/images/boost/boost_pepper1.png"),
+        "boost_pepper3.png" => include_bytes!("../../resources/images/boost/boost_pepper3.png"),
+        "boost_pineapple0.png" => {
+            include_bytes!("../../resources/images/boost/boost_pineapple0.png")
+        }
+        "boost_pineapple1.png" => {
+            include_bytes!("../../resources/images/boost/boost_pineapple1.png")
+        }
+        "boost_pineapple3.png" => {
+            include_bytes!("../../resources/images/boost/boost_pineapple3.png")
+        }
+        "boost_pinetree0.png" => include_bytes!("../../resources/images/boost/boost_pinetree0.png"),
+        "boost_pinetree1.png" => include_bytes!("../../resources/images/boost/boost_pinetree1.png"),
+        "boost_pinetree3.png" => include_bytes!("../../resources/images/boost/boost_pinetree3.png"),
+        "boost_pumpkin0.png" => include_bytes!("../../resources/images/boost/boost_pumpkin0.png"),
+        "boost_pumpkin1.png" => include_bytes!("../../resources/images/boost/boost_pumpkin1.png"),
+        "boost_pumpkin3.png" => include_bytes!("../../resources/images/boost/boost_pumpkin3.png"),
+        "boost_rose0.png" => include_bytes!("../../resources/images/boost/boost_rose0.png"),
+        "boost_rose1.png" => include_bytes!("../../resources/images/boost/boost_rose1.png"),
+        "boost_rose3.png" => include_bytes!("../../resources/images/boost/boost_rose3.png"),
+        "boost_spider0.png" => include_bytes!("../../resources/images/boost/boost_spider0.png"),
+        "boost_spider1.png" => include_bytes!("../../resources/images/boost/boost_spider1.png"),
+        "boost_spider3.png" => include_bytes!("../../resources/images/boost/boost_spider3.png"),
+        "boost_strawberry0.png" => {
+            include_bytes!("../../resources/images/boost/boost_strawberry0.png")
+        }
+        "boost_strawberry1.png" => {
+            include_bytes!("../../resources/images/boost/boost_strawberry1.png")
+        }
+        "boost_strawberry3.png" => {
+            include_bytes!("../../resources/images/boost/boost_strawberry3.png")
+        }
+        "boost_stump0.png" => include_bytes!("../../resources/images/boost/boost_stump0.png"),
+        "boost_stump1.png" => include_bytes!("../../resources/images/boost/boost_stump1.png"),
+        "boost_stump3.png" => include_bytes!("../../resources/images/boost/boost_stump3.png"),
+        "boost_sunflower0.png" => {
+            include_bytes!("../../resources/images/boost/boost_sunflower0.png")
+        }
+        "boost_sunflower1.png" => {
+            include_bytes!("../../resources/images/boost/boost_sunflower1.png")
+        }
+        "boost_sunflower3.png" => {
+            include_bytes!("../../resources/images/boost/boost_sunflower3.png")
+        }
+        "stickercub.png" => include_bytes!("../../resources/images/stickerstack/stickercub.png"),
+        "stickerhive.png" => include_bytes!("../../resources/images/stickerstack/stickerhive.png"),
+        "stickernormal.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickernormal.png")
+        }
+        "stickernormalalt.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickernormalalt.png")
+        }
+        "stickerstackdigit0.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickerstackdigit0.png")
+        }
+        "stickerstackdigit1.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickerstackdigit1.png")
+        }
+        "stickerstackdigit2.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickerstackdigit2.png")
+        }
+        "stickerstackdigit3.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickerstackdigit3.png")
+        }
+        "stickerstackdigit4.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickerstackdigit4.png")
+        }
+        "stickerstackdigit5.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickerstackdigit5.png")
+        }
+        "stickerstackdigit6.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickerstackdigit6.png")
+        }
+        "stickerstackdigit7.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickerstackdigit7.png")
+        }
+        "stickerstackdigit8.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickerstackdigit8.png")
+        }
+        "stickerstackdigit9.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickerstackdigit9.png")
+        }
+        "stickerstackdigit_close.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickerstackdigit_close.png")
+        }
+        "stickervoucher.png" => {
+            include_bytes!("../../resources/images/stickerstack/stickervoucher.png")
+        }
+        "stickerprinterCD.png" => {
+            include_bytes!("../../resources/images/stickerprinter/stickerprinterCD.png")
+        }
+        "stickerprinterConfirm.png" => {
+            include_bytes!("../../resources/images/stickerprinter/stickerprinterConfirm.png")
+        }
+        "buffdigit0.png" => include_bytes!("../../resources/images/buffs/buffdigit0.png"),
+        "buffdigit1.png" => include_bytes!("../../resources/images/buffs/buffdigit1.png"),
+        "buffdigit2.png" => include_bytes!("../../resources/images/buffs/buffdigit2.png"),
+        "buffdigit3.png" => include_bytes!("../../resources/images/buffs/buffdigit3.png"),
+        "buffdigit4.png" => include_bytes!("../../resources/images/buffs/buffdigit4.png"),
+        "buffdigit5.png" => include_bytes!("../../resources/images/buffs/buffdigit5.png"),
+        "buffdigit6.png" => include_bytes!("../../resources/images/buffs/buffdigit6.png"),
+        "buffdigit7.png" => include_bytes!("../../resources/images/buffs/buffdigit7.png"),
+        "buffdigit8.png" => include_bytes!("../../resources/images/buffs/buffdigit8.png"),
+        "buffdigit9.png" => include_bytes!("../../resources/images/buffs/buffdigit9.png"),
+        "snowflake_identifier.png" => {
+            include_bytes!("../../resources/images/buffs/snowflake_identifier.png")
+        }
+        "whirligig.png" => include_bytes!("../../resources/images/buffs/whirligig.png"),
+        "science.png" => include_bytes!("../../resources/images/general/science.png"),
         _ => return None,
     })
 }
@@ -888,6 +1040,42 @@ pub(crate) fn find_template_in_ppm(
                 .map(|x| (x, y))
         }),
     };
+    Ok(found)
+}
+
+/// Natro `Gdip_ImageSearch(..., Instances := 0)` equivalent: return every
+/// matching top-left position inside `region` in top->left->right order.
+pub(crate) fn find_all_templates_in_ppm(
+    ppm: &Ppm,
+    name: &str,
+    region: SearchRegion,
+    tolerance: u8,
+) -> Result<Vec<(usize, usize)>> {
+    let template = decode_template(name)?;
+    if template.opaque.is_empty() || template.width > ppm.width || template.height > ppm.height {
+        return Ok(Vec::new());
+    }
+    let region_right = (region.x + region.width).min(ppm.width);
+    let region_bottom = (region.y + region.height).min(ppm.height);
+    if region_right < region.x + template.width || region_bottom < region.y + template.height {
+        return Ok(Vec::new());
+    }
+    let max_x = region_right - template.width;
+    let max_y = region_bottom - template.height;
+    let mut found = Vec::new();
+    for y in region.y..=max_y {
+        for x in region.x..=max_x {
+            let matched = template.opaque.iter().all(|&(dx, dy, rgb)| {
+                let offset = ((y + dy) * ppm.width + x + dx) * 3;
+                ppm.pixels[offset].abs_diff(rgb[0]) <= tolerance
+                    && ppm.pixels[offset + 1].abs_diff(rgb[1]) <= tolerance
+                    && ppm.pixels[offset + 2].abs_diff(rgb[2]) <= tolerance
+            });
+            if matched {
+                found.push((x, y));
+            }
+        }
+    }
     Ok(found)
 }
 

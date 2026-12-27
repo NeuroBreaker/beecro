@@ -360,6 +360,7 @@ impl<'a> PlanterActions<'a> {
             self.config,
             self.speed,
             actions,
+            None,
             &is_interrupted,
         )? {
             return Ok(false);
@@ -1742,6 +1743,7 @@ impl<'a> PlanterActions<'a> {
                     self.config,
                     self.speed,
                     actions,
+                    None,
                     &is_interrupted,
                 )? {
                     return Ok(HarvestResult::Interrupted);

@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use gtk::{
     Align::Start,
@@ -13,7 +13,7 @@ use super::{ConfigRef, labeled_row, placeholder_page, section, spin_with_default
 use crate::core::blender_shrine::{BlenderItem, BlenderShrineState, RepeatLimit};
 use crate::log_error;
 
-pub fn build_page(account: u32, _config: ConfigRef) -> GtkBox {
+pub fn build_page(account: u32, config: ConfigRef) -> GtkBox {
     let outer = GtkBox::builder()
         .orientation(Vertical)
         .hexpand(true)
@@ -77,6 +77,41 @@ pub fn build_page(account: u32, _config: ConfigRef) -> GtkBox {
 
     let (dispensers_frame, dispensers_box) = section("Dispensers");
     let dispensers_grid = Grid::builder().column_spacing(16).row_spacing(4).build();
+    let coconut_check = CheckButton::with_label("Coconut");
+    coconut_check.set_halign(Start);
+    coconut_check.set_active(config.borrow().boost.coconut_dis_check);
+    let coconut_syncing = Rc::new(Cell::new(false));
+    {
+        let config = Rc::clone(&config);
+        let syncing = Rc::clone(&coconut_syncing);
+        coconut_check.connect_toggled(move |check| {
+            if syncing.get() {
+                return;
+            }
+            {
+                let mut current = config.borrow_mut();
+                current.merge_disk_boost_runtime(account);
+                current.boost.coconut_dis_check = check.is_active();
+            }
+            if let Err(error) = config.borrow().save_settings(account) {
+                log_error!(account, "failed to save settings: {error:#}");
+            }
+        });
+    }
+    {
+        let config = Rc::clone(&config);
+        let syncing = Rc::clone(&coconut_syncing);
+        let check = coconut_check.clone();
+        glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
+            let value = config.borrow().boost.coconut_dis_check;
+            if check.is_active() != value {
+                syncing.set(true);
+                check.set_active(value);
+                syncing.set(false);
+            }
+            glib::ControlFlow::Continue
+        });
+    }
     for (index, label) in [
         "Honey",
         "Treat",
@@ -90,13 +125,12 @@ pub fn build_page(account: u32, _config: ConfigRef) -> GtkBox {
     .into_iter()
     .enumerate()
     {
-        dispensers_grid.attach(
-            &disabled_check(label),
-            (index % 2) as i32,
-            (index / 2) as i32,
-            1,
-            1,
-        );
+        let widget: CheckButton = if label == "Coconut" {
+            coconut_check.clone()
+        } else {
+            disabled_check(label)
+        };
+        dispensers_grid.attach(&widget, (index % 2) as i32, (index / 2) as i32, 1, 1);
     }
     dispensers_box.append(&dispensers_grid);
     collect_page.append(&dispensers_frame);

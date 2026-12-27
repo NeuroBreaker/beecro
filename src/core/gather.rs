@@ -5,7 +5,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -14,6 +14,7 @@ use signal_hook::{
     flag::register,
 };
 
+use super::boost_actions::{BoostRuntime, HotbarState, save_boost_config};
 use super::buffs::SpeedMonitor;
 use super::collect_actions::{CollectTick, run_collect_tick};
 use super::config::GatherConfig;
@@ -144,6 +145,9 @@ pub fn run(config: GatherConfig) -> Result<()> {
     let mut pending_transition = Some(TransitionKind::StartAtField);
     let mut pending_rotate_field = false;
     let mut field_started = Instant::now();
+    let mut gather_start_unix = unix_now();
+    let mut boost_runtime = BoostRuntime::new(&config);
+    let mut active_boost_override: Option<FieldKind> = None;
 
     announce(&config);
 
@@ -204,6 +208,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
             ocr.configure(&config);
             speed.configure(config.base_speed);
             speed.set_active(true);
+            boost_runtime.on_start(&config, reset_requested);
             field_started = Instant::now();
         }
 
@@ -214,6 +219,46 @@ pub fn run(config: GatherConfig) -> Result<()> {
             resume_step = None;
             ocr.deactivate();
             let rotated = pending_rotate_field;
+
+            // Natro's Boost action runs before GoGather; free field boosters
+            // and Boost Chaser's Coconut trip happen before field selection.
+            match boost_runtime.run_any_booster(
+                &mut input,
+                &mut ocr,
+                &mut ocr_armed,
+                &mut config,
+                &speed,
+                &stop,
+                &idle,
+            ) {
+                Ok(_) => {}
+                Err(error) => {
+                    log_warn!(config.account, "booster action failed: {error:#}");
+                }
+            }
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if idle.load(Ordering::Relaxed) {
+                continue;
+            }
+
+            let boost_override = match boost_runtime.select_boosted_field(&config) {
+                Ok(field) => field,
+                Err(error) => {
+                    log_warn!(config.account, "boost chaser scan failed: {error:#}");
+                    None
+                }
+            };
+            if boost_override.is_none()
+                && active_boost_override.is_some()
+                && !rotated
+                && kind == TransitionKind::StartAtField
+            {
+                config.apply_slot(usize::from(config.current_slot));
+                ocr.configure(&config);
+            }
+
             match run_transition(
                 &mut input,
                 &mut ocr,
@@ -222,31 +267,46 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 &speed,
                 &stop,
                 &idle,
+                &mut boost_runtime,
                 kind,
                 rotated,
+                boost_override,
             )? {
                 TransitionResult::Completed => {
                     pending_transition = None;
                     pending_rotate_field = false;
+                    active_boost_override = boost_override;
                     if rotated {
-                        user_gather = UserGatherSettings::from_config(&config);
+                        if boost_override.is_some() {
+                            let mut slot_config = config.clone();
+                            slot_config.apply_slot(usize::from(config.current_slot));
+                            user_gather = UserGatherSettings::from_config(&slot_config);
+                        } else {
+                            user_gather = UserGatherSettings::from_config(&config);
+                        }
                     }
                     reset_gather_route(&config, &mut pattern_iter);
                     ocr.configure(&config);
                     resume_step = None;
-                    match run_planter_boundary(
-                        &mut input,
-                        &mut ocr,
-                        &mut ocr_armed,
-                        &mut config,
-                        &speed,
-                        &stop,
-                        &idle,
-                        &mut planter_state,
-                        &user_gather,
-                        &mut pattern_iter,
-                        false,
-                    )? {
+                    let boost_interrupt = boost_runtime.gather_boost_interrupt(&config, unix_now());
+                    let planter_result = if boost_interrupt {
+                        PlanterBoundary::Continue
+                    } else {
+                        run_planter_boundary(
+                            &mut input,
+                            &mut ocr,
+                            &mut ocr_armed,
+                            &mut config,
+                            &speed,
+                            &stop,
+                            &idle,
+                            &mut planter_state,
+                            &user_gather,
+                            &mut pattern_iter,
+                            false,
+                        )?
+                    };
+                    match planter_result {
                         PlanterBoundary::Transition => {
                             pending_transition = Some(TransitionKind::StartAtField);
                             continue;
@@ -259,6 +319,17 @@ pub fn run(config: GatherConfig) -> Result<()> {
                             continue;
                         }
                         PlanterBoundary::Continue => {}
+                    }
+                    gather_start_unix = unix_now();
+                    let arrival_field = config.field;
+                    if let Err(error) = boost_runtime.on_arrival(
+                        &mut input,
+                        &mut config,
+                        arrival_field,
+                        &stop,
+                        &idle,
+                    ) {
+                        log_warn!(config.account, "on-arrival boost check failed: {error:#}");
                     }
                     if config.ocr_enabled {
                         ocr.activate();
@@ -281,6 +352,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
                     // halfway along a route.
                     pending_transition = Some(TransitionKind::StartAtField);
                     pending_rotate_field = false;
+                    active_boost_override = boost_override;
                     if rotated {
                         user_gather = UserGatherSettings::from_config(&config);
                     }
@@ -303,6 +375,28 @@ pub fn run(config: GatherConfig) -> Result<()> {
             ocr.activate();
         }
 
+        let current_field = config.field;
+        if let Err(error) = boost_runtime.tick(
+            &mut input,
+            &mut config,
+            current_field,
+            HotbarState::Gathering,
+            gather_start_unix,
+            &stop,
+            &idle,
+        ) {
+            log_warn!(config.account, "boost tick failed: {error:#}");
+        }
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if idle.load(Ordering::Relaxed) {
+            continue;
+        }
+        if !input.button_held() {
+            input.hold_left_button()?;
+        }
+
         if time_limit_reached(&config, field_started) {
             log_time_limit(&config);
             ocr.deactivate();
@@ -312,10 +406,18 @@ pub fn run(config: GatherConfig) -> Result<()> {
             continue;
         }
 
-        if let Some(pollen) = ocr.poll(&config, &mut ocr_armed) {
-            log_full_backpack(config.account, pollen, config.field, config.return_method);
-            ocr.deactivate();
-            input.release_all()?;
+        if let Some(pollen) = ocr.poll(&config, &mut ocr_armed)
+            && handle_full_backpack(
+                &mut input,
+                &mut ocr,
+                &mut ocr_armed,
+                &mut config,
+                &boost_runtime,
+                pollen,
+                &stop,
+                &idle,
+            )?
+        {
             pending_transition = Some(TransitionKind::BackpackFull);
             pending_rotate_field = true;
             continue;
@@ -389,10 +491,18 @@ pub fn run(config: GatherConfig) -> Result<()> {
                     &mut poll,
                 )?
             };
-            if let Some(pollen) = full_pollen {
-                log_full_backpack(config.account, pollen, config.field, config.return_method);
-                ocr.deactivate();
-                input.release_all()?;
+            if let Some(pollen) = full_pollen
+                && handle_full_backpack(
+                    &mut input,
+                    &mut ocr,
+                    &mut ocr_armed,
+                    &mut config,
+                    &boost_runtime,
+                    pollen,
+                    &stop,
+                    &idle,
+                )?
+            {
                 pending_transition = Some(TransitionKind::BackpackFull);
                 pending_rotate_field = true;
                 continue;
@@ -436,10 +546,18 @@ pub fn run(config: GatherConfig) -> Result<()> {
                 };
                 wait_for(wait, &mut poll)
             };
-            if let Some(pollen) = full_pollen {
-                log_full_backpack(config.account, pollen, config.field, config.return_method);
-                ocr.deactivate();
-                input.release_all()?;
+            if let Some(pollen) = full_pollen
+                && handle_full_backpack(
+                    &mut input,
+                    &mut ocr,
+                    &mut ocr_armed,
+                    &mut config,
+                    &boost_runtime,
+                    pollen,
+                    &stop,
+                    &idle,
+                )?
+            {
                 pending_transition = Some(TransitionKind::BackpackFull);
                 pending_rotate_field = true;
                 continue;
@@ -470,19 +588,25 @@ pub fn run(config: GatherConfig) -> Result<()> {
             if idle.load(Ordering::Relaxed) {
                 continue;
             }
-            match run_planter_boundary(
-                &mut input,
-                &mut ocr,
-                &mut ocr_armed,
-                &mut config,
-                &speed,
-                &stop,
-                &idle,
-                &mut planter_state,
-                &user_gather,
-                &mut pattern_iter,
-                true,
-            )? {
+            let boost_interrupt = boost_runtime.gather_boost_interrupt(&config, unix_now());
+            let planter_result = if boost_interrupt {
+                PlanterBoundary::Continue
+            } else {
+                run_planter_boundary(
+                    &mut input,
+                    &mut ocr,
+                    &mut ocr_armed,
+                    &mut config,
+                    &speed,
+                    &stop,
+                    &idle,
+                    &mut planter_state,
+                    &user_gather,
+                    &mut pattern_iter,
+                    true,
+                )?
+            };
+            match planter_result {
                 PlanterBoundary::Transition => {
                     pending_transition = Some(TransitionKind::StartAtField);
                 }
@@ -501,6 +625,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
                         &speed,
                         &stop,
                         &idle,
+                        boost_interrupt,
                     )? {
                         CollectBoundary::Transition => {
                             pending_transition = Some(TransitionKind::StartAtField);
@@ -525,6 +650,65 @@ pub fn run(config: GatherConfig) -> Result<()> {
         .context("could not release gathered input")?;
     log_info!(config.account, "gather stopped, input released");
     Ok(())
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_full_backpack(
+    input: &mut InputBackend,
+    ocr: &mut OcrMonitor,
+    ocr_armed: &mut bool,
+    config: &mut GatherConfig,
+    boost_runtime: &BoostRuntime,
+    pollen: Pollen,
+    stop: &AtomicBool,
+    idle: &AtomicBool,
+) -> Result<bool> {
+    if let Some(key) = boost_runtime.micro_converter_key() {
+        let now = unix_now();
+        let elapsed = now.saturating_sub(config.boost.last_micro_converter);
+        if elapsed > 30 {
+            if BoostRuntime::use_micro_converter(key, input, stop, idle)? {
+                config.boost.last_micro_converter = unix_now();
+                save_boost_config(config);
+                log_info!(
+                    config.account,
+                    "backpack full; used Micro-Converter hotbar key"
+                );
+                *ocr_armed = true;
+            }
+            return Ok(false);
+        }
+        if elapsed <= 10 {
+            *ocr_armed = true;
+            return Ok(false);
+        }
+    }
+    log_full_backpack(config.account, pollen, config.field, config.return_method);
+    ocr.deactivate();
+    input.release_all()?;
+    Ok(true)
+}
+
+fn apply_field_override(config: &mut GatherConfig, field: FieldKind) {
+    let defaults = config.field_defaults(field);
+    config.field = field;
+    config.pattern = defaults.pattern;
+    config.pattern_options = defaults.pattern_options;
+    config.full_percent = defaults.full_percent;
+    config.until_mins = defaults.until_mins;
+    config.return_method = defaults.return_method;
+    config.sprinkler_location = defaults.sprinkler_location;
+    config.sprinkler_distance = defaults.sprinkler_distance;
+    config.rotate_direction = defaults.rotate_direction;
+    config.rotate_turns = defaults.rotate_turns;
+    config.drift_comp = defaults.drift_comp;
 }
 
 fn announce(config: &GatherConfig) {
@@ -598,6 +782,7 @@ enum CollectBoundary {
     Interrupted,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_collect_boundary(
     input: &mut InputBackend,
     ocr: &mut OcrMonitor,
@@ -606,11 +791,21 @@ fn run_collect_boundary(
     speed: &SpeedMonitor,
     stop: &AtomicBool,
     idle: &AtomicBool,
+    boost_interrupt: bool,
 ) -> Result<CollectBoundary> {
     let CollectTick {
         changed,
         interrupted,
-    } = match run_collect_tick(input, ocr, ocr_armed, config, speed, stop, idle) {
+    } = match run_collect_tick(
+        input,
+        ocr,
+        ocr_armed,
+        config,
+        speed,
+        stop,
+        idle,
+        boost_interrupt,
+    ) {
         Ok(tick) => tick,
         Err(error) => {
             log_warn!(config.account, "collect action failed: {error:#}");
@@ -1194,8 +1389,10 @@ fn run_transition(
     speed: &SpeedMonitor,
     stop: &AtomicBool,
     idle: &AtomicBool,
+    boost_runtime: &mut BoostRuntime,
     kind: TransitionKind,
     rotate_field: bool,
+    boost_override: Option<FieldKind>,
 ) -> Result<TransitionResult> {
     let interrupted = || stop.load(Ordering::Relaxed) || idle.load(Ordering::Relaxed);
     input.release_all()?;
@@ -1211,50 +1408,102 @@ fn run_transition(
         config.save_rotation_state();
         ocr.configure(config);
     }
+    if let Some(field) = boost_override {
+        apply_field_override(config, field);
+        ocr.configure(config);
+        log_info!(
+            config.account,
+            "Boost Chaser selected {} (boosted field)",
+            field.label()
+        );
+    }
     let to_field = config.field;
     let to_options = config.route_options();
 
-    let actions = if uses_walk_return(kind, from_return_method) {
-        route::walk_return_to_field(
-            from_field,
-            to_field,
-            config.hive_slot,
-            config.hive_bees,
-            config.sprinkler,
-            config.move_method,
-            config.base_speed,
-            from_options,
-            to_options,
-        )
-    } else {
-        for (key, after) in [
-            (TapKey::Escape, RESPAWN_KEY_GAP),
-            (TapKey::R, RESPAWN_KEY_GAP),
-            (TapKey::Enter, RESPAWN_WAIT),
-        ] {
-            if !input.tap_key(key, RESPAWN_KEY_HOLD, interrupted)? {
-                return Ok(TransitionResult::Interrupted);
-            }
-            if wait_interrupted(after, &interrupted) {
-                return Ok(TransitionResult::Interrupted);
-            }
-        }
+    let afb_booster_ran = boost_runtime.needs_afb_booster();
+    if !boost_runtime.run_afb_booster(input, ocr, ocr_armed, config, speed, to_field, stop, idle)? {
+        return Ok(TransitionResult::Interrupted);
+    }
+    if interrupted() {
+        return Ok(TransitionResult::Interrupted);
+    }
+    if let Err(error) = boost_runtime.detect_selected_field_boost(config, to_field) {
+        log_warn!(config.account, "boosted field detection failed: {error:#}");
+    }
 
-        // Natro's hive camera reset ends with ZoomOut 5.
-        if !zoom_out_camera(input, 5, &interrupted)? {
+    let mut whirligig_used = false;
+    if matches!(
+        kind,
+        TransitionKind::BackpackFull | TransitionKind::FieldDone
+    ) && !afb_booster_ran
+        && boost_runtime.whirligig_key().is_some()
+    {
+        match boost_runtime.try_whirligig_return(input, config, stop, idle) {
+            Ok(true) => whirligig_used = true,
+            Ok(false) => {}
+            Err(error) => log_warn!(config.account, "whirligig return failed: {error:#}"),
+        }
+        if interrupted() {
             return Ok(TransitionResult::Interrupted);
         }
+    }
 
-        route::respawn_to_field(
-            to_field,
-            config.hive_slot,
-            config.sprinkler,
-            config.move_method,
-            config.base_speed,
-            to_options,
-        )
+    let actions =
+        if uses_walk_return(kind, from_return_method) && !afb_booster_ran && !whirligig_used {
+            route::walk_return_to_field(
+                from_field,
+                to_field,
+                config.hive_slot,
+                config.hive_bees,
+                config.sprinkler,
+                config.move_method,
+                config.base_speed,
+                from_options,
+                to_options,
+            )
+        } else {
+            if !whirligig_used {
+                for (key, after) in [
+                    (TapKey::Escape, RESPAWN_KEY_GAP),
+                    (TapKey::R, RESPAWN_KEY_GAP),
+                    (TapKey::Enter, RESPAWN_WAIT),
+                ] {
+                    if !input.tap_key(key, RESPAWN_KEY_HOLD, interrupted)? {
+                        return Ok(TransitionResult::Interrupted);
+                    }
+                    if wait_interrupted(after, &interrupted) {
+                        return Ok(TransitionResult::Interrupted);
+                    }
+                }
+
+                // Natro's hive camera reset ends with ZoomOut 5.
+                if !zoom_out_camera(input, 5, &interrupted)? {
+                    return Ok(TransitionResult::Interrupted);
+                }
+            }
+
+            route::respawn_to_field(
+                to_field,
+                config.hive_slot,
+                config.sprinkler,
+                config.move_method,
+                config.base_speed,
+                to_options,
+            )
+        };
+    let mut convert_hook = |input: &mut InputBackend, config: &mut GatherConfig| {
+        boost_runtime.tick_convert(input, config, to_field, stop, idle)
     };
-    if !execute_actions(input, ocr, ocr_armed, config, speed, actions, &interrupted)? {
+    if !execute_actions(
+        input,
+        ocr,
+        ocr_armed,
+        config,
+        speed,
+        actions,
+        Some(&mut convert_hook),
+        &interrupted,
+    )? {
         return Ok(TransitionResult::Interrupted);
     }
 
@@ -1264,18 +1513,23 @@ fn run_transition(
     Ok(TransitionResult::Completed)
 }
 
+pub(crate) type ConvertHook<'a> =
+    dyn FnMut(&mut InputBackend, &mut GatherConfig) -> Result<()> + 'a;
+
 /// Execute Natro travel actions synchronously while polling Pause/Stop.
 ///
 /// Returns `false` when interrupted before all actions finished. Planter
 /// travel reuses this same executor so goto-planter paths share the cannon,
 /// walk, sprinkler, and rotation handling with field routes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_actions(
     input: &mut InputBackend,
     ocr: &mut OcrMonitor,
     ocr_armed: &mut bool,
-    config: &GatherConfig,
+    config: &mut GatherConfig,
     speed: &SpeedMonitor,
     actions: Vec<TravelAction>,
+    mut convert_hook: Option<&mut ConvertHook<'_>>,
     interrupted: &impl Fn() -> bool,
 ) -> Result<bool> {
     for action in actions {
@@ -1343,7 +1597,14 @@ pub(crate) fn execute_actions(
                 if !input.tap_key(TapKey::E, CONVERT_KEY_HOLD, interrupted)? {
                     return Ok(false);
                 }
-                if wait_for_conversion(ocr, config, ocr_armed, interrupted) {
+                if wait_for_conversion(
+                    input,
+                    ocr,
+                    config,
+                    ocr_armed,
+                    &mut convert_hook,
+                    interrupted,
+                )? {
                     return Ok(false);
                 }
             }
@@ -1392,16 +1653,23 @@ pub(crate) fn execute_actions(
 /// interval cannot delay departure. If OCR fails or the counter never drops,
 /// the wait is bounded and travel continues instead of hanging forever.
 fn wait_for_conversion(
+    input: &mut InputBackend,
     ocr: &mut OcrMonitor,
-    config: &GatherConfig,
+    config: &mut GatherConfig,
     ocr_armed: &mut bool,
+    convert_hook: &mut Option<&mut ConvertHook<'_>>,
     interrupted: &impl Fn() -> bool,
-) -> bool {
+) -> Result<bool> {
     if interrupted() {
-        return true;
+        return Ok(true);
     }
     if !config.ocr_enabled {
-        return wait_interrupted(CONVERT_NO_OCR_WAIT, interrupted);
+        if !wait_interrupted(CONVERT_NO_OCR_WAIT, interrupted)
+            && let Some(hook) = convert_hook.as_mut()
+        {
+            hook(input, config)?;
+        }
+        return Ok(interrupted());
     }
 
     ocr.set_interval_ms(config.ocr_interval_ms.min(CONVERT_CHECK_INTERVAL_MS));
@@ -1411,6 +1679,9 @@ fn wait_for_conversion(
     let mut finished = false;
 
     while !interrupted() {
+        if let Some(hook) = convert_hook.as_mut() {
+            hook(input, config)?;
+        }
         let _ = ocr.poll(config, ocr_armed);
         if let Some(pollen) = ocr.last_reading() {
             saw_reading = true;
@@ -1451,7 +1722,7 @@ fn wait_for_conversion(
             config.field.label()
         );
     }
-    interrupted()
+    Ok(interrupted())
 }
 
 /// Reads the settings left by the GUI and applies them to `config`.

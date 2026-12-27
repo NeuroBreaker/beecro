@@ -8,6 +8,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 
 use super::{
+    boost::BoostConfig,
     env::runtime_dir,
     patterns::{PatternKind, PatternOptions, PatternSize},
     planters::PlanterConfig,
@@ -311,6 +312,8 @@ pub struct GatherConfig {
     pub custom_field_defaults: BTreeMap<FieldKind, FieldDefaults>,
     /// Natro Macro planter settings (automatic/manual planters and timer UI).
     pub planter: PlanterConfig,
+    /// Natro Macro Boost-tab settings and runtime counters/timestamps.
+    pub boost: BoostConfig,
 }
 
 impl GatherConfig {
@@ -356,6 +359,7 @@ impl GatherConfig {
             current_slot: 0,
             custom_field_defaults: BTreeMap::new(),
             planter: PlanterConfig::default(),
+            boost: BoostConfig::default(),
         }
     }
 
@@ -427,6 +431,11 @@ impl GatherConfig {
 
     pub fn with_planter(mut self, planter: PlanterConfig) -> Self {
         self.planter = planter;
+        self
+    }
+
+    pub fn with_boost(mut self, boost: BoostConfig) -> Self {
+        self.boost = boost;
         self
     }
 
@@ -520,7 +529,8 @@ impl GatherConfig {
     /// [hive_slot] [ocr_interval_ms] [full_percent] [on|off] [field]
     /// [sprinkler] [sensitivity] [move_method] [hive_bees]
     /// [pattern_size] [pattern_reps] [facing_corner] [invert_fb] [invert_lr]
-    /// [account] [return_method] [planter_settings]`.
+    /// [account] [return_method] [planter_settings] [rotation]
+    /// [field_defaults] [current_slot] [boost_settings]`.
     pub fn from_args() -> Result<Option<Self>> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let Some(position) = args.iter().position(|arg| arg == "--gather") else {
@@ -640,6 +650,10 @@ impl GatherConfig {
             Some(raw) => PlanterConfig::decode(raw)?,
             None => PlanterConfig::default(),
         };
+        let boost = match values.get(23) {
+            Some(raw) => BoostConfig::decode(raw)?,
+            None => BoostConfig::default(),
+        };
 
         let mut config = Self::new(
             account,
@@ -656,7 +670,8 @@ impl GatherConfig {
         .with_hive_bees(hive_bees)
         .with_pattern_options(pattern_options)
         .with_ocr(ocr_enabled, ocr_interval_ms, full_percent)
-        .with_planter(planter);
+        .with_planter(planter)
+        .with_boost(boost);
         if let Some(raw) = values.get(21) {
             config.custom_field_defaults = decode_custom_defaults(raw)?;
         }
@@ -707,6 +722,7 @@ impl GatherConfig {
             encode_rotation(&self.rotation),
             encode_custom_defaults(&self.custom_field_defaults),
             self.current_slot.to_string(),
+            self.boost.encode(),
         ]
     }
 
@@ -727,7 +743,7 @@ impl GatherConfig {
     /// Settings as written to `control_path` by the GUI.
     pub fn control_line(&self) -> String {
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             self.base_speed,
             self.pattern.as_str(),
             self.hive_slot,
@@ -748,7 +764,8 @@ impl GatherConfig {
             self.return_method.as_str(),
             self.planter.encode(),
             encode_rotation(&self.rotation),
-            encode_custom_defaults(&self.custom_field_defaults)
+            encode_custom_defaults(&self.custom_field_defaults),
+            self.boost.encode()
         )
     }
 
@@ -797,7 +814,27 @@ impl GatherConfig {
 
     pub fn save_settings(&self, account: u32) -> Result<()> {
         let path = Self::settings_path(account)?;
-        self.save_settings_file(&path)
+        let mut merged = self.clone();
+        if let Some(disk) = Self::load_settings_file(&path, account) {
+            merged.boost.copy_counters_from(&disk.boost);
+        }
+        merged.save_settings_file(&path)
+    }
+
+    /// Saves a helper's runtime Boost changes into the existing settings file
+    /// while preserving static options changed by the GUI.
+    pub fn save_settings_runtime(&self, account: u32) -> Result<()> {
+        let path = Self::settings_path(account)?;
+        let mut merged = Self::load_settings_file(&path, account).unwrap_or_else(|| self.clone());
+        merged.boost.copy_runtime_from(&self.boost);
+        merged.save_settings_file(&path)
+    }
+
+    /// Merges helper-owned Boost runtime fields from disk into this config.
+    pub fn merge_disk_boost_runtime(&mut self, account: u32) {
+        if let Some(disk) = Self::load_settings(account) {
+            self.boost.copy_runtime_from(&disk.boost);
+        }
     }
 
     fn load_settings_file(path: &Path, account: u32) -> Option<Self> {
@@ -880,6 +917,10 @@ impl GatherConfig {
             Some(raw) => PlanterConfig::decode(raw).ok()?,
             None => PlanterConfig::default(),
         };
+        let boost = match values.get("boost") {
+            Some(raw) => BoostConfig::decode(raw).ok()?,
+            None => BoostConfig::default(),
+        };
 
         let mut config = Self::new(
             account,
@@ -916,6 +957,7 @@ impl GatherConfig {
             u32::try_from(number("full_percent", field_defaults.full_percent as u64)?).ok()?,
         )
         .with_planter(planter)
+        .with_boost(boost)
         .with_custom_field_defaults(custom_field_defaults);
         config.until_mins = u32::try_from(number("until_mins", field_defaults.until_mins as u64)?)
             .ok()?
@@ -992,6 +1034,7 @@ impl GatherConfig {
                 "rotation = \"{}\"\n",
                 "custom_field_defaults = \"{}\"\n",
                 "planters = \"{}\"\n",
+                "boost = \"{}\"\n",
             ),
             self.base_speed,
             self.sensitivity,
@@ -1020,6 +1063,7 @@ impl GatherConfig {
             encode_rotation(&self.rotation),
             encode_custom_defaults(&self.custom_field_defaults),
             self.planter.encode(),
+            self.boost.encode(),
         );
         fs::write(&temporary, text)
             .with_context(|| format!("could not write {}", temporary.display()))?;
@@ -1133,6 +1177,10 @@ impl GatherConfig {
             Some(raw) => decode_custom_defaults(raw)?,
             None => self.custom_field_defaults.clone(),
         };
+        let boost = match values.get(21) {
+            Some(raw) => BoostConfig::decode(raw)?,
+            None => self.boost.clone(),
+        };
         let previous_slot = usize::from(self.current_slot) % 3;
         let has_rotation = values.get(19).is_some();
 
@@ -1152,6 +1200,7 @@ impl GatherConfig {
         .with_pattern_options(pattern_options)
         .with_ocr(ocr_enabled, ocr_interval_ms, full_percent)
         .with_planter(planter)
+        .with_boost(boost)
         .with_custom_field_defaults(custom_field_defaults);
         if let Some(raw) = values.get(19) {
             next.rotation = decode_rotation(raw)?;
@@ -1484,6 +1533,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         original.save_settings_file(&path).unwrap();
         assert_eq!(GatherConfig::load_settings_file(&path, 5), Some(original));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn boost_settings_round_trip_all_formats() {
+        let mut boost = crate::core::boost::BoostConfig::default();
+        boost.field_booster = [
+            super::super::boost::FieldBooster::Blue,
+            super::super::boost::FieldBooster::Red,
+            super::super::boost::FieldBooster::None,
+        ];
+        boost.field_booster_mins = 30;
+        boost.boost_chaser_check = true;
+        boost.booster_checks.set(FieldKind::Coconut, true);
+        boost.hotbar_while[0] = super::super::boost::HotbarCondition::AtHive;
+        boost.hotbar_time[0] = 1234;
+        boost.hotbar_max[0] = 55;
+        boost.last_hotkey[0] = 42;
+        boost.auto_field_boost_active = true;
+        boost.auto_field_boost_refresh = 9.5;
+        boost.afb_dice_enable = true;
+        boost.afb_dice_hotbar = Some(3);
+        boost.afb_glitter_hotbar = Some(7);
+        boost.afb_hours_limit_enable = true;
+        boost.afb_hours_limit = 1.25;
+        boost.field_last_boosted = 1_700_000_000;
+        boost.field_last_boosted_by = super::super::boost::BoostSource::Dice;
+        boost.field_next_boosted_by = super::super::boost::BoostSource::Glitter;
+        boost.field_boost_stacks = 2;
+        boost.afb_dice_used = 3;
+        boost.last_sticker_stack = 1_700_000_100;
+        boost.sticker_stack_check = true;
+        boost.sticker_stack_item = super::super::boost::StickerStackItem::StickerTickets;
+        boost.sticker_stack_mode = 1;
+        boost.sticker_stack_timer = 3600;
+        boost.sticker_stack_hive = true;
+        boost.sticker_printer_check = true;
+        boost.sticker_printer_egg = super::super::boost::StickerPrinterEgg::Gold;
+        boost.last_coconut_dis = 1_700_000_200;
+        boost.coconut_dis_check = true;
+        let original =
+            GatherConfig::new(6, String::new(), 28.0, PatternKind::Snake).with_boost(boost);
+
+        let args = original.cli_args();
+        let parsed = GatherConfig::from_helper_values(&args[1..]).unwrap();
+        assert_eq!(parsed, original);
+
+        let mut updated = GatherConfig::new(1, String::new(), 28.0, PatternKind::Snake);
+        updated.apply_control(&original.control_line()).unwrap();
+        assert_eq!(updated, original);
+
+        let path = std::env::temp_dir().join(format!(
+            "beecro-boost-test-{}/settings.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        original.save_settings_file(&path).unwrap();
+        assert_eq!(GatherConfig::load_settings_file(&path, 6), Some(original));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
