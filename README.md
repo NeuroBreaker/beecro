@@ -2,6 +2,9 @@
 
 Bee Swarm Simulator macro for Linux.
 
+License: GNU General Public License v3.0 only (GPL-3.0-only).
+Copyright (C) 2024 Beecro contributors.
+
 ## How it works
 
 Beecro starts a nested Sway compositor, launches Nightcap (the Roblox client)
