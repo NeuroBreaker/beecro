@@ -490,6 +490,86 @@ pub fn capture_pollen(display: &str) -> Result<Pollen> {
     ))
 }
 
+/// Match one OCR text line inside a screenshot rectangle. Used for inventory
+/// item titles because the Natro PNG text templates do not match the
+/// mocktail text renderer (their glyph widths differ by a few percent).
+pub(crate) fn find_text_line_in_ppm(
+    ppm: &Ppm,
+    region: SearchRegion,
+    target: &str,
+) -> Result<Option<(usize, usize)>> {
+    let x0 = region.x.min(ppm.width);
+    let y0 = region.y.min(ppm.height);
+    let width = region.width.min(ppm.width.saturating_sub(x0));
+    let height = region.height.min(ppm.height.saturating_sub(y0));
+    if width == 0 || height == 0 {
+        return Ok(None);
+    }
+    let mut cropped = Vec::with_capacity(width * height * 3 + 32);
+    write!(cropped, "P6\n{width} {height}\n255\n")?;
+    for y in y0..y0 + height {
+        let start = (y * ppm.width + x0) * 3;
+        cropped.extend_from_slice(&ppm.pixels[start..start + width * 3]);
+    }
+    let tsv = run_tesseract_tsv(&cropped)?;
+    Ok(find_line_in_tsv(&tsv, target).map(|(left, top)| (x0 + left, y0 + top)))
+}
+
+fn normalize_ocr_text(text: &str) -> String {
+    text.chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .map(|character| character.to_ascii_lowercase())
+        .collect()
+}
+
+fn find_line_in_tsv(tsv: &str, target: &str) -> Option<(usize, usize)> {
+    let mut lines: std::collections::BTreeMap<(u32, u32, u32), (usize, usize, String)> =
+        std::collections::BTreeMap::new();
+    for row in tsv.lines() {
+        let fields: Vec<&str> = row.split('\t').collect();
+        if fields.len() < 12 || fields[0] != "5" {
+            continue;
+        }
+        let Ok(block) = fields[2].parse::<u32>() else {
+            continue;
+        };
+        let Ok(paragraph) = fields[3].parse::<u32>() else {
+            continue;
+        };
+        let Ok(line) = fields[4].parse::<u32>() else {
+            continue;
+        };
+        let Ok(left) = fields[6].parse::<usize>() else {
+            continue;
+        };
+        let Ok(top) = fields[7].parse::<usize>() else {
+            continue;
+        };
+        let entry = lines
+            .entry((block, paragraph, line))
+            .or_insert_with(|| (left, top, String::new()));
+        entry.0 = entry.0.min(left);
+        entry.1 = entry.1.min(top);
+        if !entry.2.is_empty() {
+            entry.2.push(' ');
+        }
+        entry.2.push_str(fields[11]);
+    }
+    let wanted = normalize_ocr_text(target);
+    lines
+        .values()
+        .find(|(_, _, text)| normalize_ocr_text(text) == wanted)
+        .map(|(left, top, _)| (*left, *top))
+}
+
+fn run_tesseract_tsv(image: &[u8]) -> Result<String> {
+    let mut command = Command::new("tesseract");
+    command.args(["stdin", "stdout", "--psm", "6", "-l", "eng", "tsv"]);
+    let output = run_with_timeout(command, Some(image.to_vec()), TESSERACT_TIMEOUT)
+        .context("could not run tesseract")?;
+    Ok(String::from_utf8_lossy(&output).into_owned())
+}
+
 pub(crate) fn capture_screen(display: &str) -> Result<Vec<u8>> {
     capture_grim(display, None)
 }
@@ -1383,9 +1463,9 @@ pub fn planter_progress(display: &str) -> Result<Option<f64>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        OCR_MARGIN, OCR_SCALE, Pollen, SearchRegion, decode_template, find_template_in_ppm,
-        hive_prompt_visible_in_ppm, nectar_percent_in_ppm, parse_pollen, parse_ppm,
-        planter_progress_in_ppm, prepare_pollen_ppm, red_cannon_template_pixel,
+        OCR_MARGIN, OCR_SCALE, Pollen, SearchRegion, decode_template, find_line_in_tsv,
+        find_template_in_ppm, hive_prompt_visible_in_ppm, nectar_percent_in_ppm, parse_pollen,
+        parse_ppm, planter_progress_in_ppm, prepare_pollen_ppm, red_cannon_template_pixel,
         red_cannon_visible_in_ppm,
     };
 
@@ -1784,6 +1864,13 @@ mod tests {
                 item.as_str()
             );
         }
+    }
+
+    #[test]
+    fn finds_ocr_text_line_in_tsv() {
+        let tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t2\t1\t143\t562\t59\t15\t92\tPlastic\n5\t1\t1\t1\t2\t2\t210\t562\t63\t15\t92\tPlanter\n5\t1\t1\t1\t3\t1\t145\t600\t50\t15\t90\tOther\n";
+        assert_eq!(find_line_in_tsv(tsv, "Plastic Planter"), Some((143, 562)));
+        assert_eq!(find_line_in_tsv(tsv, "Heat-Treated Planter"), None);
     }
 
     #[test]

@@ -129,23 +129,6 @@ impl PlanterKind {
                 || format!("{compact}Planter").eq_ignore_ascii_case(&name)
         })
     }
-
-    pub fn image_name(self) -> &'static str {
-        match self {
-            Self::PlanterOfPlenty => "PlanterOfPlenty.png",
-            Self::Plastic => "PlasticPlanter.png",
-            Self::Candy => "CandyPlanter.png",
-            Self::BlueClay => "BlueClayPlanter.png",
-            Self::RedClay => "RedClayPlanter.png",
-            Self::Tacky => "TackyPlanter.png",
-            Self::Pesticide => "PesticidePlanter.png",
-            Self::HeatTreated => "HeatTreatedPlanter.png",
-            Self::Hydroponic => "HydroponicPlanter.png",
-            Self::Petal => "PetalPlanter.png",
-            Self::Paper => "PaperPlanter.png",
-            Self::Ticket => "TicketPlanter.png",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

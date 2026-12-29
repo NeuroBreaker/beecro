@@ -100,6 +100,26 @@ struct InventoryPos {
     height: u32,
 }
 
+/// Natro uses a tolerance of 2, but the mocktail/Wayland render shifts UI
+/// colors by a few levels (up to ~14 during screen flashes), so the strict
+/// menu/item/dialog templates need more headroom.
+const UI_TOLERANCE: u8 = 15;
+
+/// Natro `nm_InventorySearch`/`ba_placePlanter` drag the item row at
+/// template_y + 190 while the capture region starts at y = 150.
+const INVENTORY_ITEM_DY: usize = 40;
+
+fn inventory_item_y(template_y: usize) -> u32 {
+    template_y.saturating_add(INVENTORY_ITEM_DY) as u32
+}
+
+fn planter_inventory_name(planter: PlanterKind) -> String {
+    match planter {
+        PlanterKind::PlanterOfPlenty => "Planter of Plenty".to_owned(),
+        _ => format!("{} Planter", planter.label()),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PlaceOutcome {
     Placed,
@@ -228,7 +248,10 @@ impl<'a> PlanterActions<'a> {
                 width: 200.min(width),
                 height: 120.min(height),
             };
-            Ok(ocr::find_template_in_ppm(ppm, "e_button_prompt.png", region, 2, 1)?.is_some())
+            Ok(
+                ocr::find_template_in_ppm(ppm, "e_button_prompt.png", region, UI_TOLERANCE, 1)?
+                    .is_some(),
+            )
         })
     }
 
@@ -240,8 +263,10 @@ impl<'a> PlanterActions<'a> {
                 width: 500.min(width),
                 height: 150.min(height),
             };
-            Ok(ocr::find_template_in_ppm(ppm, "yes.png", region, 2, 2)?
-                .map(|(x, y)| (x as u32, y as u32, width as u32, height as u32)))
+            Ok(
+                ocr::find_template_in_ppm(ppm, "yes.png", region, UI_TOLERANCE, 2)?
+                    .map(|(x, y)| (x as u32, y as u32, width as u32, height as u32)),
+            )
         })
     }
 
@@ -258,7 +283,7 @@ impl<'a> PlanterActions<'a> {
                 height: 150.min(height),
             };
             Ok(
-                ocr::find_template_in_ppm(ppm, template, region, 2, direction)?
+                ocr::find_template_in_ppm(ppm, template, region, UI_TOLERANCE, direction)?
                     .map(|(x, y)| (x as u32, y as u32, width as u32, height as u32)),
             )
         })
@@ -379,7 +404,10 @@ impl<'a> PlanterActions<'a> {
                 width: 350.min(width),
                 height: 80.min(height.saturating_sub(72)),
             };
-            Ok(ocr::find_template_in_ppm(ppm, tab.image_name(), region, 2, 1)?.is_some())
+            Ok(
+                ocr::find_template_in_ppm(ppm, tab.image_name(), region, UI_TOLERANCE, 1)?
+                    .is_some(),
+            )
         })
     }
 
@@ -444,13 +472,13 @@ impl<'a> PlanterActions<'a> {
                 width: 9.min(width),
                 height: height.min(ppm.height.saturating_sub(y)),
             };
-            ocr::find_template_in_ppm(ppm, "item.png", region, 2, 1)
+            ocr::find_template_in_ppm(ppm, "item.png", region, UI_TOLERANCE, 1)
         })
     }
 
     fn inventory_search(
         &mut self,
-        item_image: &str,
+        item_name: &str,
         direction: ScrollDir,
         prescroll: u32,
         prescroll_dir: Option<ScrollDir>,
@@ -474,7 +502,10 @@ impl<'a> PlanterActions<'a> {
                     width: 9.min(width),
                     height: height.saturating_sub(y),
                 };
-                Ok(ocr::find_template_in_ppm(ppm, "item.png", region, 2, 2)?.map(|(_, y)| y))
+                Ok(
+                    ocr::find_template_in_ppm(ppm, "item.png", region, UI_TOLERANCE, 2)?
+                        .map(|(_, y)| y),
+                )
             })?;
             if let Some(y) = found {
                 panel_height = y.saturating_sub(150 + 60);
@@ -513,10 +544,10 @@ impl<'a> PlanterActions<'a> {
                     height: panel_height.min(height.saturating_sub(150.min(height))),
                 };
                 Ok(
-                    ocr::find_template_in_ppm(ppm, item_image, region, 10, 5)?.map(|(_, y)| {
+                    ocr::find_text_line_in_ppm(ppm, region, item_name)?.map(|(_, y)| {
                         InventoryPos {
                             x: 30,
-                            y: y as u32,
+                            y: inventory_item_y(y),
                             width: width as u32,
                             height: height as u32,
                         }
@@ -560,9 +591,10 @@ impl<'a> PlanterActions<'a> {
 
     fn scroll_once(&mut self, direction: ScrollDir) -> Result<()> {
         let (width, height) = self.screen_dims()?;
-        let x = 30.min(width.saturating_sub(1));
-        let y = 200.min(height.saturating_sub(1));
-        self.move_pointer(x, y, width, height)?;
+        // The current BSS inventory header (title + buttons) reaches past
+        // y=200, so scroll over the middle of the item list instead.
+        let x = 150.min(width.saturating_sub(1));
+        let y = (height / 2).min(height.saturating_sub(1));
         let steps = match direction {
             ScrollDir::Down => 1,
             ScrollDir::Up => -1,
@@ -594,8 +626,9 @@ impl<'a> PlanterActions<'a> {
         if !at_field && !self.travel_to_planter(field, None)? {
             return Ok(PlaceOutcome::Interrupted);
         }
+        let inventory_name = planter_inventory_name(planter);
         let Some(position) =
-            self.inventory_search(planter.image_name(), ScrollDir::Up, 4, None, true, 70)?
+            self.inventory_search(&inventory_name, ScrollDir::Up, 4, None, true, 70)?
         else {
             if self.interrupted() {
                 return Ok(PlaceOutcome::Interrupted);
@@ -636,17 +669,15 @@ impl<'a> PlanterActions<'a> {
             let (found, yes_visible, width, height) = self.with_screen(|ppm, width, height| {
                 let y = 150.min(height);
                 let region_height = height.saturating_sub(y);
-                let pos = ocr::find_template_in_ppm(
+                let pos = ocr::find_text_line_in_ppm(
                     ppm,
-                    planter.image_name(),
                     SearchRegion {
                         x: 0,
                         y,
                         width: 306.min(width / 2),
                         height: region_height,
                     },
-                    10,
-                    5,
+                    &inventory_name,
                 )?;
                 let yes_region = SearchRegion {
                     x: (width / 2).saturating_sub(250),
@@ -654,7 +685,8 @@ impl<'a> PlanterActions<'a> {
                     width: 250.min(width / 2),
                     height: region_height,
                 };
-                let yes = ocr::find_template_in_ppm(ppm, "yes.png", yes_region, 2, 2)?.is_some();
+                let yes = ocr::find_template_in_ppm(ppm, "yes.png", yes_region, UI_TOLERANCE, 2)?
+                    .is_some();
                 Ok((pos, yes, width as u32, height as u32))
             })?;
             if yes_visible {
@@ -665,7 +697,7 @@ impl<'a> PlanterActions<'a> {
             };
             self.input.drag_left(
                 30.min(width - 1),
-                planter_y as u32,
+                inventory_item_y(planter_y),
                 width / 2,
                 height / 2,
                 width,
@@ -1267,7 +1299,7 @@ impl<'a> PlanterActions<'a> {
             return Ok(());
         }
         let Some(position) =
-            self.inventory_search("glitter.png", ScrollDir::Down, 0, None, true, 70)?
+            self.inventory_search("Glitter", ScrollDir::Down, 0, None, true, 70)?
         else {
             if !self.interrupted() {
                 log_warn!(self.config.account, "Missing Glitter");
@@ -1301,7 +1333,7 @@ impl<'a> PlanterActions<'a> {
                     height: height.saturating_sub(y),
                 };
                 Ok((
-                    ocr::find_template_in_ppm(ppm, "glitter.png", region, 10, 5)?,
+                    ocr::find_text_line_in_ppm(ppm, region, "Glitter")?,
                     width as u32,
                     height as u32,
                 ))
@@ -1311,7 +1343,7 @@ impl<'a> PlanterActions<'a> {
             };
             self.input.drag_left(
                 30.min(width - 1),
-                y as u32,
+                inventory_item_y(y),
                 width / 2,
                 height / 2,
                 width,
@@ -1579,7 +1611,14 @@ impl<'a> PlanterActions<'a> {
         }
         if !found {
             let phantom = self
-                .inventory_search(planter.image_name(), ScrollDir::Up, 4, None, true, 70)?
+                .inventory_search(
+                    &planter_inventory_name(planter),
+                    ScrollDir::Up,
+                    4,
+                    None,
+                    true,
+                    70,
+                )?
                 .is_some();
             if self.interrupted() {
                 return Ok(HarvestResult::Interrupted);
@@ -1901,4 +1940,17 @@ pub(crate) fn run_planter_tick(
         changed,
         interrupted: was_interrupted,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inventory_item_y_matches_natro_drag_offset() {
+        // Search region starts at y = 150 and Natro adds 190 to the
+        // bitmap-relative hit.
+        assert_eq!(inventory_item_y(150), 190);
+        assert_eq!(inventory_item_y(400), 440);
+    }
 }
