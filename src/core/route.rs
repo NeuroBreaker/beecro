@@ -2510,6 +2510,1373 @@ pub fn walk_return_to_field(
     actions
 }
 
+/// Natro Macro `paths/gtc-antpass.ahk` (from the hive, no ramp prefix).
+pub fn collect_ant_route() -> Vec<TravelAction> {
+    vec![
+        walk(FWD, 3.0),
+        walk(LEFT, 52.0),
+        walk(FWD, 3.0),
+        hold(FWD),
+        tap_hold(TapKey::Space, 300),
+        walk(RIGHT, 5.0),
+        tap_hold(TapKey::Space, 300),
+        release(FWD),
+        wait(500),
+        walk(FWD, 2.0),
+        walk(RIGHT, 15.0),
+        walk(FWD_RIGHT, 6.0),
+        walk(FWD, 7.0),
+        walk(BACK_LEFT, 5.0),
+        walk(FWD, 23.0),
+        walk(LEFT, 12.0),
+        walk(FWD_LEFT, 8.0),
+        walk(FWD, 10.0),
+        walk(RIGHT, 5.0),
+        walk(FWD_RIGHT, 25.0),
+        walk(LEFT, 25.0),
+        walk(BACK, 17.0),
+    ]
+}
+
+/// Natro Macro `paths/gtc-gluedis.ahk`.
+pub fn collect_glue_dis_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    match move_method {
+        MoveMethod::Walk => vec![
+            walk(FWD, 3.0),
+            walk(LEFT, 52.0),
+            walk(FWD, 3.0),
+            hold(FWD),
+            tap_hold(TapKey::Space, 300),
+            walk(RIGHT, 5.0),
+            tap_hold(TapKey::Space, 300),
+            release(FWD),
+            wait(500),
+            walk(FWD, 2.0),
+            walk(RIGHT, 15.0),
+            walk(FWD_RIGHT, 6.0),
+            walk(FWD, 7.0),
+            walk(BACK_LEFT, 5.0),
+            walk(FWD, 23.0),
+            walk(LEFT, 12.0),
+            walk(FWD_LEFT, 8.0),
+            walk(FWD, 10.0),
+            walk(RIGHT, 5.0),
+            walk(FWD_RIGHT, 25.0),
+            walk(LEFT, 50.0),
+            walk(RIGHT, 2.0),
+            walk(FWD, 40.0),
+            rotate_right(2),
+            walk(FWD, 55.0),
+            walk(LEFT, 10.0),
+            rotate_right(2),
+            walk(FWD_RIGHT, 5.79),
+            walk(FWD, 50.0),
+            tap_hold(TapKey::Space, 300),
+            walk(FWD, 6.0),
+            tap_hold(TapKey::Space, 100),
+            walk(FWD_RIGHT, 4.0),
+            rotate_left(4),
+            wait(1500),
+        ],
+        MoveMethod::Cannon => {
+            let mut actions = gtc_cannon_prefix(hive_slot);
+            actions.extend([
+                tap_hold(TapKey::E, 100),
+                hold(FWD),
+                wait(1170),
+                tap_space(2),
+                release(FWD),
+                wait(6750),
+                walk(FWD, 18.0),
+                walk(LEFT, 8.5),
+                walk(FWD_LEFT, 3.0),
+                wait(1500),
+            ]);
+            actions
+        }
+    }
+}
+
+/// Everything before the cannon/ramp split when a gtc path has standard move-method branches.
+fn gtc_cannon_prefix(hive_slot: u32) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    actions.push(TravelAction::GoToCannon);
+    actions
+}
+
+/// Natro Macro `paths/gtc-clock.ahk`.
+pub fn collect_clock_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 44.75),
+            walk(LEFT, 28.0),
+            walk(BACK, 10.0),
+            walk(LEFT, 6.0),
+            walk(BACK_LEFT, 12.0),
+            wait(500),
+            walk(RIGHT, 1.5),
+            walk(FWD, 12.2),
+            walk(LEFT, 14.0),
+            walk(BACK_RIGHT, 1.5),
+            walk(BACK, 15.0),
+            walk(LEFT, 7.5),
+            wait(500),
+            walk(RIGHT, 1.75),
+            walk(FWD, 4.0),
+            walk(LEFT, 22.5),
+            rotate_left(2),
+            walk(FWD, 40.0),
+            walk(BACK, 1.0),
+            walk(RIGHT, 20.0),
+            walk(FWD, 5.0),
+            walk(LEFT, 16.0),
+            walk(FWD, 15.0),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            hold(FWD_LEFT),
+            wait(1500),
+            tap_space(2),
+            wait(8000),
+            release(FWD_LEFT),
+            walk(BACK, 15.0),
+            walk(RIGHT, 3.5),
+            walk(BACK_RIGHT, 2.0),
+            walk(BACK, 1.0),
+        ]),
+    }
+    actions
+}
+
+/// Natro Macro `paths/gtc-robopass.ahk`.
+pub fn collect_robopass_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 31.5),
+            walk(LEFT, 9.0),
+            walk(BACK, 9.0),
+            walk(LEFT, 58.5),
+            walk(FWD, 49.5),
+            walk(LEFT, 3.375),
+            walk(FWD, 36.0),
+            walk(RIGHT, 54.0),
+            walk(BACK, 54.0),
+            walk(RIGHT, 58.5),
+            walk(LEFT, 3.0),
+            walk(FWD, 57.0),
+            walk(LEFT, 16.0),
+            walk(FWD, 3.0),
+            walk(LEFT, 8.0),
+            walk(RIGHT, 2.0),
+            walk(FWD, 13.0),
+            rotate_left(2),
+            walk(FWD, 1.5),
+            tap_hold(TapKey::Space, 100),
+            walk(FWD, 8.5),
+            walk(LEFT, 3.0),
+            walk(FWD, 20.0),
+            wait(500),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            hold(BACK_LEFT),
+            wait(1400),
+            tap_space(2),
+            wait(1100),
+            release(LEFT),
+            wait(650),
+            release(BACK),
+            tap(TapKey::Space),
+            rotate_right(4),
+            wait(1500),
+            walk(FWD_RIGHT, 4.0),
+            walk(FWD, 23.0),
+            walk(LEFT, 9.0),
+            walk(FWD, 3.0),
+            walk(LEFT, 8.0),
+            walk(RIGHT, 2.0),
+            walk(FWD, 13.0),
+            rotate_left(2),
+            walk(FWD, 1.5),
+            tap_hold(TapKey::Space, 100),
+            walk(FWD, 8.5),
+            walk(LEFT, 3.0),
+            walk(FWD, 20.0),
+            wait(500),
+        ]),
+    }
+    actions
+}
+
+pub fn collect_honey_dis_route(hive_slot: u32) -> Vec<TravelAction> {
+    let slot = hive_slot.clamp(1, 6) as f32;
+    vec![
+        walk(FWD, 1.0),
+        walk(LEFT, 9.2 * (7.0 - slot) + 10.0),
+        walk(BACK_RIGHT, 2.0),
+        walk(BACK, 2.0),
+    ]
+}
+
+pub fn collect_treat_dis_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 30.0),
+            walk(FWD_RIGHT, 20.0),
+            rotate_right(2),
+            walk(FWD, 43.5),
+            walk(RIGHT, 16.0),
+            hold(FWD),
+            wait(200),
+            tap_hold(TapKey::Space, 100),
+            wait(800),
+            release(FWD),
+            rotate_left(2),
+            walk(FWD, 29.25),
+            walk(FWD_LEFT, 17.0),
+            walk(FWD, 3.0),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            hold(LEFT),
+            wait(1810),
+            tap_space(2),
+            wait(1925),
+            release(LEFT),
+            tap(TapKey::Space),
+            rotate_right(4),
+            wait(1500),
+        ]),
+    }
+    actions
+}
+
+pub fn collect_blueberry_dis_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 88.875),
+            walk(LEFT, 27.0),
+            wait(50),
+            rotate_left(2),
+            wait(50),
+            walk(FWD, 30.0),
+            walk(FWD_RIGHT, 11.5),
+            walk(RIGHT, 2.0),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            hold(LEFT),
+            wait(700),
+            tap_space(2),
+            wait(4450),
+            release(LEFT),
+            tap(TapKey::Space),
+            wait(1000),
+            rotate_left(2),
+            walk(LEFT, 10.0),
+            walk(RIGHT, 8.0),
+            walk(FWD, 10.0),
+            rotate_right(1),
+            wait(100),
+            walk(FWD, 1.6),
+            hold(FWD),
+            tap_hold(TapKey::Space, 300),
+            advance(0.0),
+            tap(TapKey::Space),
+            wait(1300),
+            release(FWD),
+        ]),
+    }
+    actions
+}
+
+pub fn collect_strawberry_dis_route(hive_slot: u32, hive_bees: u32) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    if hive_bees > 25 {
+        actions.extend([
+            hold(RIGHT),
+            tap_hold(TapKey::Space, 100),
+            advance(2.0),
+            hold(FWD),
+            advance(1.8),
+            release(FWD),
+            advance(30.0),
+            release(RIGHT),
+            tap_hold(TapKey::Space, 300),
+            walk(RIGHT, 6.0),
+            wait(500),
+            rotate_right(2),
+            tap_hold(TapKey::Space, 100),
+            walk(FWD, 3.0),
+            wait(1000),
+            hold(RIGHT),
+            tap_hold(TapKey::Space, 100),
+            wait(300),
+            tap(TapKey::Space),
+            release(RIGHT),
+            wait(1000),
+            walk(BACK_RIGHT, 7.5),
+        ]);
+    } else {
+        actions.extend([
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 31.5),
+            walk(LEFT, 9.0),
+            walk(BACK, 9.0),
+            walk(LEFT, 58.5),
+            walk(FWD, 49.5),
+            walk(LEFT, 20.25),
+            rotate_right(4),
+            walk(FWD, 60.75),
+            rotate_right(2),
+            walk(BACK, 9.0),
+            walk(BACK_RIGHT, 15.75),
+            walk(LEFT, 30.0),
+            walk(FWD, 36.0),
+            walk(LEFT, 28.0),
+            walk(RIGHT, 5.0),
+            walk(BACK, 3.5),
+            walk(LEFT, 23.5),
+            walk(BACK, 3.0),
+            walk(RIGHT, 10.0),
+            walk(LEFT, 3.0),
+            walk(BACK, 8.0),
+        ]);
+    }
+    actions
+}
+
+pub fn collect_royal_jelly_dis_route(hive_slot: u32) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    actions.extend([
+        TravelAction::GoToCannon,
+        tap_hold(TapKey::E, 100),
+        hold(LEFT),
+        wait(750),
+        tap_space(2),
+        wait(2250),
+        hold(FWD),
+        wait(1000),
+        release(LEFT),
+        wait(1000),
+        release(FWD),
+        wait(2000),
+        walk(FWD, 13.0),
+    ]);
+    actions
+}
+
+/// Natro Macro `paths/gtc-honeylb.ahk`.
+pub fn collect_honeylb_route(hive_slot: u32) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    actions.extend([
+        walk(BACK_LEFT, 13.0),
+        walk(BACK, 10.0),
+        rotate_right(3),
+        wait(2000),
+    ]);
+    actions
+}
+
+/// Natro Macro `paths/gtc-honeystorm.ahk`.
+pub fn collect_honeystorm_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 44.75),
+            walk(LEFT, 52.5),
+            walk(BACK_RIGHT, 2.8),
+            walk(BACK, 6.7),
+            walk(LEFT, 40.5),
+            walk(BACK, 5.0),
+            rotate_right(2),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            hold(FWD_LEFT),
+            wait(1180),
+            tap_space(2),
+            wait(5000),
+            release(FWD_LEFT),
+            tap(TapKey::Space),
+            wait(1500),
+            walk(FWD_LEFT, 10.0),
+            walk(BACK, 10.0),
+            walk(BACK_RIGHT, 7.0),
+            walk(BACK, 9.0),
+            rotate_right(2),
+        ]),
+    }
+    actions.extend([wait(250)]);
+    actions
+}
+
+/// Natro Macro `paths/gtc-wreath.ahk`.
+pub fn collect_wreath_route(hive_slot: u32) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    actions.extend([
+        hold(RIGHT),
+        tap_hold(TapKey::Space, 100),
+        advance(2.0),
+        hold(FWD),
+        advance(1.8),
+        release(FWD),
+        walk(RIGHT, 19.0),
+        walk(BACK_LEFT, 2.5),
+        release(RIGHT),
+    ]);
+    actions
+}
+
+pub fn wreath_loot_route() -> Vec<TravelAction> {
+    let mut actions = vec![walk(BACK, 1.0), walk(BACK_LEFT, 4.5), walk(LEFT, 1.0)];
+    for _ in 0..3 {
+        actions.extend([
+            walk(FWD, 6.0),
+            walk(RIGHT, 1.25),
+            walk(BACK, 6.0),
+            walk(RIGHT, 1.25),
+        ]);
+    }
+    actions.push(walk(FWD, 6.0));
+    actions
+}
+
+pub fn wreath_return_route() -> Vec<TravelAction> {
+    vec![
+        walk(BACK, 4.0),
+        walk(FWD_RIGHT, 12.0),
+        walk(LEFT, 24.0),
+        walk(BACK_LEFT, 6.0),
+    ]
+}
+
+/// Natro Macro `paths/gtc-stockings.ahk` (`from_clock` skips reset/ramp).
+pub fn collect_stockings_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 47.25),
+            walk(LEFT, 40.5),
+            walk(BACK, 8.5),
+            walk(LEFT, 43.0),
+            walk(FWD, 13.0),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            hold(FWD_LEFT),
+            wait(1180),
+            tap_space(2),
+            wait(4950),
+            release(FWD_LEFT),
+            tap(TapKey::Space),
+            wait(1500),
+        ]),
+    }
+    actions
+}
+
+/// Movement from Wealth Clock to Stockings when `nm_Stockings(1)` is chained.
+pub fn clock_to_stockings_route() -> Vec<TravelAction> {
+    let mut actions = vec![wait(500), hold(FWD)];
+    actions.push(advance(6.5));
+    actions.push(tap_hold(TapKey::Space, 100));
+    actions.push(advance(6.5));
+    actions.push(release(FWD));
+    actions.extend([walk(RIGHT, 24.5), walk(FWD, 3.0)]);
+    actions
+}
+
+/// Natro Macro Stockings loot/return movement.
+pub fn stockings_loot_route() -> Vec<TravelAction> {
+    vec![
+        walk(FWD, 8.0),
+        walk(BACK, 2.5),
+        walk(RIGHT, 3.0),
+        tap_hold(TapKey::Space, 500),
+        walk(RIGHT, 3.0),
+        wait(600),
+        walk(LEFT, 9.0),
+        tap_hold(TapKey::Space, 500),
+        walk(LEFT, 3.0),
+        wait(600),
+        walk(RIGHT, 6.0),
+    ]
+}
+
+/// Natro Macro `paths/gtc-feast.ahk`.
+pub fn collect_feast_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 31.5),
+            walk(LEFT, 9.0),
+            walk(BACK, 9.0),
+            walk(LEFT, 58.5),
+            walk(FWD, 49.5),
+            walk(LEFT, 3.375),
+            walk(FWD, 36.0),
+            walk(RIGHT, 60.0),
+            walk(BACK, 60.0),
+            walk(LEFT, 9.0),
+            walk(FWD_RIGHT, 3.5),
+            walk(FWD, 8.5),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            rotate_left(4),
+            wait(100),
+            tap_hold(TapKey::E, 100),
+            hold(FWD),
+            wait(760),
+            tap_space(2),
+            wait(2100),
+            hold(LEFT),
+            wait(100),
+            tap(TapKey::Space),
+            release(FWD),
+            release(LEFT),
+            walk(LEFT, 10.0),
+            walk(FWD, 6.0),
+            walk(RIGHT, 2.2),
+            walk(FWD, 2.0),
+        ]),
+    }
+    actions.extend([tap_hold(TapKey::Space, 100), walk(FWD, 5.0), wait(1000)]);
+    actions
+}
+
+pub fn feast_loot_route() -> Vec<TravelAction> {
+    let mut actions = vec![walk(FWD_RIGHT, 3.0), walk(RIGHT, 1.0)];
+    for _ in 0..2 {
+        actions.extend([
+            walk(BACK, 5.0),
+            walk(LEFT, 1.5),
+            walk(FWD, 5.0),
+            walk(LEFT, 1.5),
+        ]);
+    }
+    actions.push(walk(BACK, 5.0));
+    actions
+}
+
+pub fn collect_gingerbread_route(hive_slot: u32) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    actions.extend([
+        rotate_right(2),
+        walk(RIGHT, 4.7),
+        tap_hold(TapKey::Space, 100),
+        walk(FWD, 1.5),
+        wait(600),
+        walk(FWD, 6.0),
+        rotate_right(2),
+        walk(FWD, 25.0),
+        walk(FWD_RIGHT, 3.0),
+        walk(FWD, 15.0),
+        walk(FWD_RIGHT, 2.0),
+        walk(FWD, 12.5),
+    ]);
+    actions
+}
+
+pub fn collect_snow_machine_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    match move_method {
+        MoveMethod::Walk => {
+            let mut actions = Vec::new();
+            match hive_slot {
+                3 => {
+                    actions.extend([walk(BACK_LEFT, 36.0), walk(LEFT, 22.0)]);
+                }
+                4 => {
+                    actions.extend([walk(LEFT, 9.0), walk(BACK, 23.0), walk(LEFT, 30.0)]);
+                }
+                5 => {
+                    actions.extend([walk(BACK, 23.0), walk(LEFT, 30.0)]);
+                }
+                6 => {
+                    actions.extend([walk(RIGHT, 8.0), walk(BACK, 23.0), walk(LEFT, 30.0)]);
+                }
+                _ => {
+                    actions.extend(hive_to_ramp(hive_slot));
+                    actions.extend([walk(BACK_LEFT, 41.0), walk(LEFT, 48.0)]);
+                }
+            }
+            actions.extend([
+                walk(FWD, 10.0),
+                walk(RIGHT, 1.0),
+                walk(BACK, 6.0),
+                wait(800),
+                hold(LEFT),
+                tap_hold(TapKey::Space, 250),
+                advance(17.0),
+                release(LEFT),
+                wait(800),
+                hold(LEFT),
+                tap_hold(TapKey::Space, 250),
+                advance(40.0),
+                release(LEFT),
+                walk(FWD, 8.0),
+                wait(250),
+                hold(LEFT),
+                tap_hold(TapKey::Space, 150),
+                advance(15.0),
+                release(LEFT),
+                walk(BACK, 16.5),
+                rotate_left(4),
+                hold(FWD),
+                wait(150),
+                tap_hold(TapKey::Space, 300),
+                wait(300),
+                tap_hold(TapKey::Space, 500),
+                wait(500),
+                advance(9.0),
+                release(FWD),
+                rotate_left(2),
+                walk(FWD, 3.0),
+            ]);
+            actions
+        }
+        MoveMethod::Cannon => {
+            let mut actions = hive_to_ramp(hive_slot);
+            actions.extend([
+                TravelAction::GoToCannon,
+                rotate_left(2),
+                tap_hold(TapKey::E, 100),
+                hold(FWD),
+                wait(1250),
+                tap_space(2),
+                wait(2200),
+                hold(RIGHT),
+                wait(2650),
+                tap(TapKey::Space),
+                release(FWD),
+                release(RIGHT),
+                rotate_left(4),
+                wait(1500),
+            ]);
+            actions
+        }
+    }
+}
+
+pub fn collect_candles_route(hive_slot: u32) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    actions.extend([
+        hold(RIGHT),
+        tap_hold(TapKey::Space, 100),
+        advance(2.0),
+        hold(FWD),
+        advance(1.8),
+        release(FWD),
+        advance(30.0),
+        tap_hold(TapKey::Space, 300),
+        hold(FWD),
+        advance(4.0),
+        release(FWD),
+        advance(3.0),
+        release(RIGHT),
+        rotate_right(2),
+        wait(200),
+        tap_hold(TapKey::Space, 100),
+        walk(FWD, 3.0),
+        wait(1000),
+        hold(RIGHT),
+        tap_hold(TapKey::Space, 100),
+        wait(300),
+        tap(TapKey::Space),
+        release(RIGHT),
+        wait(1000),
+        walk(RIGHT, 4.0),
+        walk(FWD, 14.0),
+        walk(RIGHT, 8.0),
+        walk(LEFT, 5.0),
+    ]);
+    actions
+}
+
+pub fn candles_loot_route() -> Vec<TravelAction> {
+    vec![walk(FWD, 4.0), walk(RIGHT, 6.0), walk(LEFT, 10.0)]
+}
+
+pub fn collect_samovar_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 45.0),
+            rotate_right(2),
+            walk(FWD, 58.5),
+            walk(RIGHT, 18.0),
+            hold(FWD),
+            tap_hold(TapKey::Space, 300),
+            advance(0.8),
+            release(FWD),
+            rotate_left(2),
+            walk(FWD, 63.0),
+            rotate_right(2),
+            walk(FWD, 45.0),
+            rotate_left(2),
+            walk(FWD, 27.0),
+            tap_hold(TapKey::Space, 100),
+            walk(FWD, 3.0),
+            walk(FWD_RIGHT, 10.0),
+            walk(FWD_LEFT, 8.0),
+            tap_hold(TapKey::Space, 100),
+            walk(FWD_LEFT, 3.5),
+            rotate_right(1),
+            walk(FWD, 3.0),
+            tap_hold(TapKey::Space, 100),
+            walk(FWD, 6.0),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            rotate_left(2),
+            tap_hold(TapKey::E, 100),
+            hold(FWD),
+            wait(2000),
+            tap_space(2),
+            wait(2800),
+            hold(LEFT),
+            wait(900),
+            release(LEFT),
+            wait(1000),
+            release(FWD),
+            wait(650),
+            tap(TapKey::Space),
+            wait(1000),
+            rotate_left(2),
+            walk(FWD, 36.0),
+            tap_hold(TapKey::Space, 100),
+            walk(FWD, 3.0),
+            walk(FWD_RIGHT, 10.0),
+            walk(FWD_LEFT, 8.0),
+            tap_hold(TapKey::Space, 100),
+            walk(FWD_LEFT, 3.5),
+            rotate_right(1),
+            walk(FWD, 3.0),
+            tap_hold(TapKey::Space, 100),
+            walk(FWD, 6.0),
+        ]),
+    }
+    actions
+}
+
+pub fn samovar_loot_route() -> Vec<TravelAction> {
+    let mut actions = vec![walk(FWD_RIGHT, 4.0), walk(RIGHT, 1.0)];
+    for _ in 0..3 {
+        actions.extend([
+            walk(BACK, 6.0),
+            walk(LEFT, 1.25),
+            walk(FWD, 6.0),
+            walk(LEFT, 1.25),
+        ]);
+    }
+    actions.push(walk(BACK, 6.0));
+    actions
+}
+
+pub fn collect_lid_art_route(hive_slot: u32, move_method: MoveMethod) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 31.5),
+            walk(LEFT, 9.0),
+            walk(BACK, 9.0),
+            walk(LEFT, 58.5),
+            walk(FWD, 49.5),
+            walk(LEFT, 3.375),
+            walk(FWD, 36.0),
+            walk(RIGHT, 54.0),
+            walk(BACK, 54.0),
+            walk(RIGHT, 58.5),
+            walk(LEFT, 3.0),
+            walk(FWD, 57.0),
+            walk(LEFT, 16.0),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            hold(BACK_LEFT),
+            wait(1400),
+            tap_space(2),
+            wait(1100),
+            release(LEFT),
+            wait(650),
+            release(BACK),
+            tap(TapKey::Space),
+            rotate_right(4),
+            wait(1500),
+            walk(FWD_RIGHT, 4.0),
+            walk(FWD, 23.0),
+            walk(LEFT, 9.0),
+        ]),
+    }
+    actions.extend([
+        walk(FWD, 3.0),
+        walk(LEFT, 8.0),
+        walk(RIGHT, 3.6),
+        walk(FWD, 41.0),
+        tap_hold(TapKey::Space, 100),
+        walk(FWD, 21.0),
+        tap_hold(TapKey::Space, 100),
+        walk(FWD, 3.0),
+        wait(1000),
+    ]);
+    actions
+}
+
+pub fn lid_art_loot_route() -> Vec<TravelAction> {
+    let mut actions = vec![walk(FWD_RIGHT, 3.0)];
+    for _ in 0..2 {
+        actions.extend([
+            walk(BACK, 4.5),
+            walk(LEFT, 1.25),
+            walk(FWD, 4.5),
+            walk(LEFT, 1.25),
+        ]);
+    }
+    actions.push(walk(BACK, 4.5));
+    actions
+}
+
+pub fn collect_gummy_beacon_route(hive_slot: u32) -> Vec<TravelAction> {
+    let mut actions = gtc_cannon_prefix(hive_slot);
+    actions.extend([
+        tap_hold(TapKey::E, 100),
+        hold(FWD_LEFT),
+        wait(1070),
+        tap_space(2),
+        wait(2200),
+        release(LEFT),
+        wait(2200),
+        tap(TapKey::Space),
+        release(FWD),
+        wait(1200),
+    ]);
+    actions
+}
+
+pub fn collect_rbp_delevel_route(hive_slot: u32) -> Vec<TravelAction> {
+    let mut actions = gtc_cannon_prefix(hive_slot);
+    actions.extend([
+        tap_hold(TapKey::E, 100),
+        hold(RIGHT),
+        wait(530),
+        tap_space(2),
+        release(RIGHT),
+        wait(3500),
+        tap(TapKey::Space),
+        wait(1200),
+        walk(FWD_RIGHT, 20.0),
+        walk(BACK, 8.5),
+        tap_hold(TapKey::Space, 200),
+        hold(RIGHT),
+        wait(250),
+        release(RIGHT),
+        wait(1000),
+    ]);
+    actions
+}
+
+/// Natro Macro `paths/gtc-<game>.ahk`.
+pub fn collect_memory_match_route(
+    game: crate::core::collect::MemoryMatchGame,
+    hive_slot: u32,
+    move_method: MoveMethod,
+) -> Vec<TravelAction> {
+    use crate::core::collect::MemoryMatchGame as G;
+    match game {
+        G::Normal => {
+            let mut actions = hive_to_ramp(hive_slot);
+            match move_method {
+                MoveMethod::Walk => actions.extend([
+                    walk(BACK_LEFT, 69.0),
+                    rotate_right(4),
+                    walk(FWD, 30.0),
+                    walk(FWD_RIGHT, 20.0),
+                    rotate_right(2),
+                    walk(FWD, 43.5),
+                    walk(RIGHT, 16.0),
+                    hold(FWD),
+                    wait(200),
+                    tap_hold(TapKey::Space, 100),
+                    wait(800),
+                    release(FWD),
+                    rotate_left(2),
+                    walk(FWD, 29.25),
+                    walk(FWD_LEFT, 15.0),
+                    walk(LEFT, 8.0),
+                    walk(FWD_LEFT, 15.0),
+                    walk(RIGHT, 3.5),
+                    walk(BACK, 11.0),
+                    rotate_left(2),
+                ]),
+                MoveMethod::Cannon => actions.extend([
+                    TravelAction::GoToCannon,
+                    tap_hold(TapKey::E, 100),
+                    wait(2500),
+                    walk(FWD, 30.0),
+                    walk(BACK, 2.0),
+                    walk(LEFT, 22.0),
+                    walk(RIGHT, 12.0),
+                    walk(LEFT, 3.0),
+                    walk(FWD, 5.0),
+                    rotate_right(2),
+                ]),
+            }
+            actions.push(wait(1000));
+            actions
+        }
+        G::Mega => {
+            let mut actions = hive_to_ramp(hive_slot);
+            match move_method {
+                MoveMethod::Walk => actions.extend([
+                    walk(BACK_LEFT, 67.5),
+                    rotate_right(4),
+                    walk(FWD, 31.0),
+                    walk(LEFT, 7.8),
+                    walk(BACK, 10.0),
+                    walk(RIGHT, 5.0),
+                    walk(FWD, 1.5),
+                    walk(LEFT, 60.0),
+                    walk(RIGHT, 3.75),
+                    walk(FWD, 38.0),
+                    rotate_left(4),
+                    walk(RIGHT, 14.0),
+                    walk(FWD_LEFT, 15.0),
+                ]),
+                MoveMethod::Cannon => actions.extend([
+                    TravelAction::GoToCannon,
+                    tap_hold(TapKey::E, 100),
+                    hold(BACK_RIGHT),
+                    wait(925),
+                    tap_space(2),
+                    wait(2850),
+                    release(BACK),
+                    wait(1450),
+                    tap(TapKey::Space),
+                    release(RIGHT),
+                    wait(600),
+                    walk(FWD_LEFT, 10.0),
+                    walk(FWD_LEFT, 10.0),
+                ]),
+            }
+            actions.extend([
+                walk(BACK, 1.0),
+                wait(200),
+                walk(RIGHT, 25.0),
+                wait(200),
+                rotate_right(2),
+                wait(200),
+                walk(FWD, 15.0),
+                walk(FWD_RIGHT, 1.0),
+                walk(FWD, 7.0),
+                walk(BACK, 4.0),
+                walk(LEFT, 3.0),
+                wait(1000),
+            ]);
+            actions
+        }
+        G::Extreme => {
+            let mut actions = hive_to_ramp(hive_slot);
+            actions.extend([
+                hold(RIGHT),
+                wait(100),
+                tap_hold(TapKey::Space, 100),
+                advance(2.0),
+                hold(FWD),
+                advance(1.8),
+                release(FWD),
+                advance(30.0),
+                tap_hold(TapKey::Space, 300),
+                walk(RIGHT, 4.0),
+                walk(FWD, 5.0),
+                walk(RIGHT, 3.0),
+                tap_hold(TapKey::Space, 300),
+                walk(FWD, 6.0),
+                walk(FWD_LEFT, 2.0),
+                walk(FWD, 8.0),
+                hold(FWD_RIGHT),
+                advance(11.0),
+                release(RIGHT),
+                tap_hold(TapKey::Space, 200),
+                wait(1100),
+                tap_hold(TapKey::Space, 200),
+                advance(18.0),
+                tap_hold(TapKey::Space, 200),
+                advance(26.0),
+                release(FWD),
+                hold(RIGHT),
+                tap_hold(TapKey::Space, 200),
+                advance(15.0),
+                release(RIGHT),
+                walk(FWD, 2.0),
+                wait(1000),
+            ]);
+            actions
+        }
+        G::Winter => {
+            let mut actions = hive_to_ramp(hive_slot);
+            match move_method {
+                MoveMethod::Walk => actions.extend([
+                    walk(BACK_LEFT, 67.5),
+                    rotate_right(4),
+                    walk(FWD, 31.5),
+                    walk(LEFT, 9.0),
+                    walk(BACK, 9.0),
+                    walk(LEFT, 58.5),
+                    walk(FWD, 49.5),
+                    walk(BACK_LEFT, 2.25),
+                    walk(LEFT, 36.0),
+                    rotate_left(2),
+                    hold(FWD),
+                    tap_hold(TapKey::Space, 300),
+                    wait(500),
+                    rotate_right(2),
+                    wait(1000),
+                    tap_hold(TapKey::Space, 300),
+                    advance(6.0),
+                    release(FWD),
+                    walk(RIGHT, 6.0),
+                    walk(FWD, 42.0),
+                    hold(LEFT),
+                    advance(7.0),
+                    tap_hold(TapKey::Space, 100),
+                    advance(7.0),
+                    tap_hold(TapKey::Space, 100),
+                    advance(10.0),
+                    release(LEFT),
+                    walk(RIGHT, 3.75),
+                    walk(BACK, 6.0),
+                ]),
+                MoveMethod::Cannon => actions.extend([
+                    TravelAction::GoToCannon,
+                    tap_hold(TapKey::E, 100),
+                    hold(BACK_RIGHT),
+                    wait(1150),
+                    tap_space(2),
+                    wait(4050),
+                    release(BACK),
+                    wait(1000),
+                    release(RIGHT),
+                    wait(2200),
+                    rotate_right(4),
+                    walk(LEFT, 14.0),
+                    walk(FWD_LEFT, 4.0),
+                    tap_hold(TapKey::Space, 500),
+                    hold(LEFT),
+                    advance(8.5),
+                    release(LEFT),
+                ]),
+            }
+            actions
+        }
+        G::Night => {
+            let mut actions = hive_to_ramp(hive_slot);
+            match move_method {
+                MoveMethod::Walk => actions.extend([
+                    walk(BACK_LEFT, 67.5),
+                    rotate_right(4),
+                    walk(FWD, 31.5),
+                    walk(LEFT, 9.0),
+                    walk(BACK, 9.0),
+                    walk(LEFT, 58.5),
+                    walk(FWD, 49.5),
+                    walk(LEFT, 3.375),
+                    walk(FWD, 36.0),
+                    walk(RIGHT, 54.0),
+                    walk(BACK, 54.0),
+                    walk(RIGHT, 58.5),
+                    walk(LEFT, 3.0),
+                    walk(FWD, 57.0),
+                    walk(LEFT, 16.0),
+                ]),
+                MoveMethod::Cannon => actions.extend([
+                    TravelAction::GoToCannon,
+                    tap_hold(TapKey::E, 100),
+                    hold(BACK_LEFT),
+                    wait(1400),
+                    tap_space(2),
+                    wait(1100),
+                    release(LEFT),
+                    wait(650),
+                    release(BACK),
+                    tap(TapKey::Space),
+                    rotate_right(4),
+                    wait(1500),
+                    walk(FWD_RIGHT, 4.0),
+                    walk(FWD, 23.0),
+                    walk(LEFT, 9.0),
+                ]),
+            }
+            actions.extend([
+                walk(FWD, 3.0),
+                walk(LEFT, 8.0),
+                walk(RIGHT, 3.6),
+                walk(FWD, 41.0),
+                tap_hold(TapKey::Space, 100),
+                walk(FWD, 8.8),
+                rotate_right(2),
+                walk(FWD, 25.6),
+            ]);
+            let jump = |actions: &mut Vec<TravelAction>,
+                        moves: &[(&'static [MovementKey], f32)]| {
+                actions.push(tap_hold(TapKey::Space, 100));
+                for (keys, tiles) in moves {
+                    actions.push(walk(keys, *tiles));
+                }
+            };
+            jump(&mut actions, &[(FWD, 5.0)]);
+            actions.push(rotate_right(1));
+            actions.push(walk(FWD, 2.0));
+            jump(&mut actions, &[(FWD, 5.0)]);
+            actions.push(rotate_right(1));
+            actions.extend([walk(FWD_LEFT, 1.5), walk(FWD, 2.0)]);
+            jump(&mut actions, &[(FWD, 2.5), (FWD_LEFT, 2.5)]);
+            actions.push(walk(FWD, 2.0));
+            jump(&mut actions, &[(FWD, 5.0)]);
+            actions.push(walk(FWD, 2.0));
+            jump(&mut actions, &[(FWD_RIGHT, 2.0), (FWD, 3.0)]);
+            actions.push(rotate_right(1));
+            actions.push(walk(FWD, 2.0));
+            jump(&mut actions, &[(FWD_LEFT, 2.5), (FWD, 2.0)]);
+            actions.push(walk(FWD, 2.0));
+            jump(&mut actions, &[(FWD, 5.0)]);
+            actions.push(walk(FWD, 2.0));
+            jump(&mut actions, &[(FWD, 4.0)]);
+            actions.push(rotate_right(1));
+            actions.push(walk(FWD, 2.0));
+            jump(&mut actions, &[(FWD, 8.0)]);
+            actions.extend([
+                walk(FWD, 4.0),
+                walk(FWD_LEFT, 8.0),
+                walk(RIGHT, 7.0),
+                rotate_left(2),
+                walk(BACK_RIGHT, 3.0),
+                walk(RIGHT, 10.0),
+                walk(FWD_RIGHT, 6.0),
+            ]);
+            jump(&mut actions, &[(FWD_RIGHT, 3.0), (RIGHT, 1.0)]);
+            actions.push(wait(500));
+            actions
+        }
+    }
+}
+
+/// Natro Macro `nm_loot(length, reps, direction, tokenlink)` movement.
+pub fn loot_route(length: f32, reps: u32, direction: &'static [MovementKey]) -> Vec<TravelAction> {
+    let mut actions = Vec::new();
+    for _ in 0..reps {
+        actions.extend([
+            walk(FWD, length),
+            walk(direction, 1.5),
+            walk(BACK, length),
+            walk(direction, 1.5),
+        ]);
+    }
+    actions
+}
+
+/// Natro Macro Honeystorm long sweep.
+pub fn honeystorm_loot_route() -> Vec<TravelAction> {
+    let mut actions = vec![walk(FWD, 11.0)];
+    for _ in 0..2 {
+        for _ in 0..3 {
+            actions.extend([
+                walk(LEFT, 20.0),
+                walk(FWD, 3.0),
+                walk(RIGHT, 20.0),
+                walk(FWD, 3.0),
+            ]);
+        }
+        actions.push(walk(FWD, 1.5));
+        for _ in 0..3 {
+            actions.extend([
+                walk(LEFT, 20.0),
+                walk(BACK, 3.0),
+                walk(RIGHT, 20.0),
+                walk(BACK, 3.0),
+            ]);
+        }
+    }
+    actions
+}
+
+/// Lead-in from Snow Machine to Honeystorm (`nm_Honeystorm(1)` first attempt).
+pub fn snow_machine_to_honeystorm_route() -> Vec<TravelAction> {
+    vec![
+        walk(LEFT, 18.0),
+        walk(RIGHT, 7.0),
+        walk(FWD, 11.0),
+        walk(LEFT, 2.0),
+        wait(1000),
+    ]
+}
+
+/// Natro Macro Commando tunnel route after reset/ramp. The Natro script has
+/// two speed-dependent `nm_Walk` variants; `slow` is true when MoveSpeedNum<34.
+pub fn commando_route(move_method: MoveMethod, slow: bool) -> Vec<TravelAction> {
+    let mut actions = Vec::new();
+    match move_method {
+        MoveMethod::Walk => actions.extend([
+            walk(BACK_LEFT, 44.75),
+            walk(LEFT, 42.5),
+            walk(BACK, 8.5),
+            walk(LEFT, 22.5),
+            rotate_left(2),
+            walk(FWD, 27.0),
+            walk(FWD_LEFT, 12.0),
+            walk(FWD, 11.0),
+        ]),
+        MoveMethod::Cannon => actions.extend([
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            wait(400),
+            hold(FWD_LEFT),
+            wait(1050),
+            tap_space(2),
+            wait(5850),
+            release(FWD),
+            wait(750),
+            tap(TapKey::Space),
+            rotate_left(2),
+            wait(1500),
+            release(LEFT),
+            walk(BACK, 4.0),
+            walk(LEFT, 4.5),
+        ]),
+    }
+    actions.extend([
+        walk(LEFT, 10.0),
+        wait(50),
+        walk(RIGHT, 6.0),
+        wait(50),
+        walk(LEFT, 2.0),
+        wait(50),
+        walk(FWD, 7.0),
+        wait(750),
+        tap_hold(TapKey::Space, 50),
+        walk(FWD, if slow { 5.5 } else { 4.5 }),
+        wait(750),
+    ]);
+    for _ in 0..3 {
+        actions.push(tap_hold(TapKey::Space, 50));
+        actions.push(walk(FWD, if slow { 6.0 } else { 5.0 }));
+        actions.push(wait(750));
+    }
+    actions.extend([
+        walk(FWD, 1.0),
+        tap_hold(TapKey::Space, 50),
+        walk(FWD, 6.0),
+        wait(750),
+        walk(FWD, 5.0),
+        wait(50),
+        walk(BACK, 9.0),
+        wait(4000),
+        tap_hold(TapKey::Space, 50),
+        walk(BACK, 0.5),
+        wait(1500),
+    ]);
+    actions
+}
+
+/// Natro Macro Commando re-search movement (`nm_Walk(5 Fwd, 9 Back...)`).
+pub fn commando_repeat_route() -> Vec<TravelAction> {
+    vec![
+        walk(FWD, 5.0),
+        wait(50),
+        walk(BACK, 9.0),
+        wait(4000),
+        tap_hold(TapKey::Space, 50),
+        walk(BACK, 0.5),
+        wait(1500),
+    ]
+}
+
+/// Natro Macro Tunnel Bear route. Caller has already run `nm_Reset` + `hive_to_ramp`.
+pub fn tunnel_bear_route(move_method: MoveMethod) -> Vec<TravelAction> {
+    match move_method {
+        MoveMethod::Walk => vec![
+            walk(BACK_LEFT, 67.5),
+            rotate_right(4),
+            walk(FWD, 23.5),
+            walk(FWD_RIGHT, 31.5),
+            walk(RIGHT, 10.0),
+            rotate_right(2),
+            walk(FWD, 28.0),
+            walk(LEFT, 13.0),
+            walk(RIGHT, 25.0),
+            hold(FWD),
+            tap_hold(TapKey::Space, 100),
+            advance(12.0),
+            release(FWD),
+            rotate_left(2),
+            walk(FWD, 35.0),
+            walk(RIGHT, 25.0),
+            walk(FWD, 12.0),
+            walk(RIGHT, 3.5),
+            rotate_right(4),
+            walk(FWD, 37.0),
+            walk(FWD_LEFT, 10.0),
+            walk(BACK, 5.0),
+            walk(RIGHT, 15.0),
+            walk(BACK, 10.0),
+            wait(3000),
+            rotate_right(4),
+            taps(TapKey::Comma, 3),
+        ],
+        MoveMethod::Cannon => vec![
+            TravelAction::GoToCannon,
+            tap_hold(TapKey::E, 100),
+            wait(1000),
+            hold(LEFT),
+            wait(100),
+            tap_space(2),
+            wait(900),
+            release(LEFT),
+            wait(6000),
+            walk(FWD_LEFT, 10.0),
+            walk(BACK, 5.0),
+            walk(RIGHT, 15.0),
+            walk(BACK, 10.0),
+            wait(3000),
+            rotate_right(4),
+            taps(TapKey::Comma, 3),
+        ],
+    }
+}
+
+/// Normal field path wrapper used by Kill (gather route from hive with reset).
+pub fn kill_goto_field_route(
+    field: FieldKind,
+    hive_slot: u32,
+    move_method: MoveMethod,
+) -> Vec<TravelAction> {
+    let mut actions = hive_to_ramp(hive_slot);
+    actions.extend(field_route(field, move_method));
+    actions
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2522,6 +3889,42 @@ mod tests {
     use crate::core::navigate::MovementKey;
     use crate::core::patterns::{PatternKind, PatternSize};
     use crate::core::wayland::TapKey;
+
+    #[test]
+    fn new_collect_and_memory_match_routes_are_populated() {
+        use super::*;
+        use crate::core::collect::MemoryMatchGame;
+        for method in MoveMethod::ALL {
+            assert!(!collect_clock_route(3, method).is_empty());
+            assert!(!collect_robopass_route(3, method).is_empty());
+            assert!(!collect_treat_dis_route(3, method).is_empty());
+            assert!(!collect_blueberry_dis_route(3, method).is_empty());
+            assert!(!collect_feast_route(3, method).is_empty());
+            assert!(!collect_samovar_route(3, method).is_empty());
+            assert!(!collect_lid_art_route(3, method).is_empty());
+            assert!(!collect_honeystorm_route(3, method).is_empty());
+            assert!(!commando_route(method, true).is_empty());
+            assert!(!commando_repeat_route().is_empty());
+            assert!(!tunnel_bear_route(method).is_empty());
+            assert!(!collect_snow_machine_route(3, method).is_empty());
+        }
+        for game in MemoryMatchGame::ALL {
+            for method in MoveMethod::ALL {
+                assert!(
+                    !collect_memory_match_route(game, 3, method).is_empty(),
+                    "{game:?} {method:?}"
+                );
+            }
+        }
+        assert!(!collect_ant_route().is_empty());
+        assert!(!collect_glue_dis_route(3, MoveMethod::Walk).is_empty());
+        assert!(!collect_glue_dis_route(3, MoveMethod::Cannon).is_empty());
+        assert!(!collect_strawberry_dis_route(3, 50).is_empty());
+        assert_ne!(
+            collect_memory_match_route(MemoryMatchGame::Mega, 3, MoveMethod::Walk),
+            collect_memory_match_route(MemoryMatchGame::Mega, 3, MoveMethod::Cannon)
+        );
+    }
 
     #[test]
     fn collect_routes_match_natro_path_shape() {

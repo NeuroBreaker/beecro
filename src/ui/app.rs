@@ -118,7 +118,7 @@ fn build_ui(app: &Application) {
         account_stacks[8].add_named(
             &placeholder_page(
                 "Credits",
-                "Beecro - BSS macro for Linux. Movement, routes and automation logic are adapted from Natro Macro (GPL-3.0), https://github.com/NatroTeam/NatroMacro.",
+                "Beecro - BSS macro for Linux by NeuroBreaker, https://github.com/NeuroBreaker/beecro. Movement, routes and automation logic are adapted from Natro Macro (GPL-3.0), https://github.com/NatroTeam/NatroMacro.",
             ),
             Some(&name),
         );

@@ -101,6 +101,7 @@ pub enum TapKey {
     PageUp,
     PageDown,
     LShift,
+    Slash,
 }
 
 /// XKB keycodes looked up from a standard US layout. The virtual keyboard
@@ -131,6 +132,7 @@ struct Keycodes {
     page_up: u32,
     page_down: u32,
     lshift: u32,
+    slash: u32,
 }
 
 fn standard_keymap() -> Result<(String, Keycodes)> {
@@ -170,8 +172,9 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         xkb::Keysym::Page_Up,
         xkb::Keysym::Page_Down,
         xkb::Keysym::Shift_L,
+        xkb::Keysym::slash,
     ];
-    let mut found = [None; 23];
+    let mut found = [None; 24];
     let state = xkb::State::new(&keymap);
 
     for raw in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
@@ -208,6 +211,7 @@ fn standard_keymap() -> Result<(String, Keycodes)> {
         page_up: codes.next().context("keymap has no Page Up key")?,
         page_down: codes.next().context("keymap has no Page Down key")?,
         lshift: codes.next().context("keymap has no left Shift key")?,
+        slash: codes.next().context("keymap has no slash key")?,
     };
 
     let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
@@ -357,6 +361,7 @@ impl InputBackend {
             TapKey::PageUp => self.keycodes.page_up,
             TapKey::PageDown => self.keycodes.page_down,
             TapKey::LShift => self.keycodes.lshift,
+            TapKey::Slash => self.keycodes.slash,
         };
         evdev_keycode(xkb)
     }
@@ -699,6 +704,7 @@ mod tests {
         assert_eq!(codes.page_up, 112);
         assert_eq!(codes.page_down, 117);
         assert_eq!(codes.lshift, 50);
+        assert_eq!(codes.slash, 61);
         // wlroots shifts virtual key events by the XKB keycode offset.
         assert_eq!(
             (
@@ -737,5 +743,6 @@ mod tests {
         assert_eq!(evdev_keycode(codes.page_up), 104);
         assert_eq!(evdev_keycode(codes.page_down), 109);
         assert_eq!(evdev_keycode(codes.lshift), 42);
+        assert_eq!(evdev_keycode(codes.slash), 53);
     }
 }

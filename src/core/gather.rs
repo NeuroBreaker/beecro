@@ -16,7 +16,9 @@ use signal_hook::{
 
 use super::boost_actions::{BoostRuntime, HotbarState, save_boost_config};
 use super::buffs::SpeedMonitor;
-use super::collect_actions::{CollectTick, run_collect_tick};
+use super::collect_actions::{
+    CollectRuntime, CollectTick, run_collect_tick, update_night_detection,
+};
 use super::config::GatherConfig;
 use super::navigate::MovementKey;
 use super::ocr::{self, Pollen};
@@ -147,6 +149,8 @@ pub fn run(config: GatherConfig) -> Result<()> {
     let mut field_started = Instant::now();
     let mut gather_start_unix = unix_now();
     let mut boost_runtime = BoostRuntime::new(&config);
+    let mut collect_runtime = CollectRuntime::default();
+    let mut last_night_scan = Instant::now() - Duration::from_secs(10);
     let mut active_boost_override: Option<FieldKind> = None;
 
     announce(&config);
@@ -219,6 +223,29 @@ pub fn run(config: GatherConfig) -> Result<()> {
             resume_step = None;
             ocr.deactivate();
             let rotated = pending_rotate_field;
+
+            // Natro's priority loop runs Night/Mondo/Bugrun/Collect before
+            // Boost/GoGather; collect actions may reset/travel on their own.
+            let boost_interrupt = boost_runtime.gather_boost_interrupt(&config, unix_now());
+            match run_collect_boundary(
+                &mut input,
+                &mut ocr,
+                &mut ocr_armed,
+                &mut config,
+                &speed,
+                &stop,
+                &idle,
+                &mut collect_runtime,
+                boost_interrupt,
+            )? {
+                CollectBoundary::Interrupted => {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    continue;
+                }
+                CollectBoundary::Transition | CollectBoundary::Continue => {}
+            }
 
             // Natro's Boost action runs before GoGather; free field boosters
             // and Boost Chaser's Coconut trip happen before field selection.
@@ -395,6 +422,58 @@ pub fn run(config: GatherConfig) -> Result<()> {
         }
         if !input.button_held() {
             input.hold_left_button()?;
+        }
+
+        let scan_now = Instant::now();
+        if scan_now.duration_since(last_night_scan) >= Duration::from_secs(1) {
+            last_night_scan = scan_now;
+            if let Err(error) =
+                update_night_detection(&config.display, &config.collect, &mut collect_runtime)
+            {
+                log_warn!(config.account, "night detection failed: {error:#}");
+            }
+        }
+        let now_unix = unix_now();
+        let boost_interrupt = boost_runtime.gather_boost_interrupt(&config, now_unix);
+        let collect_due = !boost_interrupt
+            && (config
+                .collect
+                .night_interrupt(collect_runtime.check_night, now_unix, now_unix)
+                || config.collect.mondo_interrupt(
+                    now_unix,
+                    boost_interrupt,
+                    config.boost.last_guid,
+                )
+                || config.collect.bugrun_interrupt(now_unix)
+                || config.collect.beesmas_interrupt(now_unix)
+                || config.collect.memory_match_interrupt(now_unix));
+        if collect_due {
+            ocr.deactivate();
+            input.release_all()?;
+            match run_collect_boundary(
+                &mut input,
+                &mut ocr,
+                &mut ocr_armed,
+                &mut config,
+                &speed,
+                &stop,
+                &idle,
+                &mut collect_runtime,
+                boost_interrupt,
+            )? {
+                CollectBoundary::Continue => {
+                    if config.ocr_enabled {
+                        ocr.activate();
+                    }
+                }
+                CollectBoundary::Transition | CollectBoundary::Interrupted => {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    pending_transition = Some(TransitionKind::StartAtField);
+                    continue;
+                }
+            }
         }
 
         if time_limit_reached(&config, field_started) {
@@ -625,6 +704,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
                         &speed,
                         &stop,
                         &idle,
+                        &mut collect_runtime,
                         boost_interrupt,
                     )? {
                         CollectBoundary::Transition => {
@@ -791,6 +871,7 @@ fn run_collect_boundary(
     speed: &SpeedMonitor,
     stop: &AtomicBool,
     idle: &AtomicBool,
+    collect_runtime: &mut CollectRuntime,
     boost_interrupt: bool,
 ) -> Result<CollectBoundary> {
     let CollectTick {
@@ -804,6 +885,7 @@ fn run_collect_boundary(
         speed,
         stop,
         idle,
+        collect_runtime,
         boost_interrupt,
     ) {
         Ok(tick) => tick,

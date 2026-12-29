@@ -498,6 +498,18 @@ fn capture_region(display: &str, geometry: &str) -> Result<Vec<u8>> {
     capture_grim(display, Some(geometry))
 }
 
+/// Capture a sub-rectangle of the nested output as PPM bytes.
+pub(crate) fn capture_region_ppm(
+    display: &str,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>> {
+    let geometry = format!("{x},{y} {width}x{height}");
+    capture_region(display, &geometry)
+}
+
 fn capture_grim(display: &str, geometry: Option<&str>) -> Result<Vec<u8>> {
     let mut command = Command::new("grim");
     command.args(["-t", "ppm"]);
@@ -894,6 +906,188 @@ fn template_png(name: &str) -> Option<&'static [u8]> {
         }
         "whirligig.png" => include_bytes!("../../resources/images/buffs/whirligig.png"),
         "science.png" => include_bytes!("../../resources/images/general/science.png"),
+        "passcooldown.png" => include_bytes!("../../resources/images/collect/passcooldown.png"),
+        "passfull.png" => include_bytes!("../../resources/images/collect/passfull.png"),
+        "passnone.png" => include_bytes!("../../resources/images/collect/passnone.png"),
+        "tunnelbearconfirm1.png" => {
+            include_bytes!("../../resources/images/kill/tunnelbearconfirm1.png")
+        }
+        "tunnelbearconfirm2.png" => {
+            include_bytes!("../../resources/images/kill/tunnelbearconfirm2.png")
+        }
+        "tunnelbearconfirm3.png" => {
+            include_bytes!("../../resources/images/kill/tunnelbearconfirm3.png")
+        }
+        "vb_dead2.png" => include_bytes!("../../resources/images/kill/vb_dead2.png"),
+        "vb_dead3.png" => include_bytes!("../../resources/images/kill/vb_dead3.png"),
+        "vb_found2.png" => include_bytes!("../../resources/images/kill/vb_found2.png"),
+        "vb_found3.png" => include_bytes!("../../resources/images/kill/vb_found3.png"),
+        "confirm_night_grass.png" => {
+            include_bytes!("../../resources/images/night/confirm_night_grass.png")
+        }
+        "day_ground.png" => include_bytes!("../../resources/images/night/day_ground.png"),
+        "day_dande.png" => include_bytes!("../../resources/images/night/day_dande.png"),
+        "day_stump.png" => include_bytes!("../../resources/images/night/day_stump.png"),
+        "day_pa.png" => include_bytes!("../../resources/images/night/day_pa.png"),
+        "day_clovb.png" => include_bytes!("../../resources/images/night/day_clovb.png"),
+        "day_beesmas.png" => include_bytes!("../../resources/images/night/day_beesmas.png"),
+        "day_ant.png" => include_bytes!("../../resources/images/night/day_ant.png"),
+        "confirm_night_snow.png" => {
+            include_bytes!("../../resources/images/night/confirm_night_snow.png")
+        }
+        "night_grass.png" => include_bytes!("../../resources/images/night/night_grass.png"),
+        "night_snow.png" => include_bytes!("../../resources/images/night/night_snow.png"),
+        "Chances1.png" => include_bytes!("../../resources/images/memorymatch/Chances1.png"),
+        "Chances2.png" => include_bytes!("../../resources/images/memorymatch/Chances2.png"),
+        "Chances3.png" => include_bytes!("../../resources/images/memorymatch/Chances3.png"),
+        "Chances4.png" => include_bytes!("../../resources/images/memorymatch/Chances4.png"),
+        "Chances5.png" => include_bytes!("../../resources/images/memorymatch/Chances5.png"),
+        "Chances6.png" => include_bytes!("../../resources/images/memorymatch/Chances6.png"),
+        "Chances7.png" => include_bytes!("../../resources/images/memorymatch/Chances7.png"),
+        "Chances8.png" => include_bytes!("../../resources/images/memorymatch/Chances8.png"),
+        "MMBlueExtract1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMBlueExtract1.png")
+        }
+        "MMBlueExtract2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMBlueExtract2.png")
+        }
+        "MMBlueberry1.png" => include_bytes!("../../resources/images/memorymatch/MMBlueberry1.png"),
+        "MMBlueberry2.png" => include_bytes!("../../resources/images/memorymatch/MMBlueberry2.png"),
+        "MMBorder.png" => include_bytes!("../../resources/images/memorymatch/MMBorder.png"),
+        "MMCloudVial1.png" => include_bytes!("../../resources/images/memorymatch/MMCloudVial1.png"),
+        "MMCloudVial2.png" => include_bytes!("../../resources/images/memorymatch/MMCloudVial2.png"),
+        "MMCoconut1.png" => include_bytes!("../../resources/images/memorymatch/MMCoconut1.png"),
+        "MMCoconut2.png" => include_bytes!("../../resources/images/memorymatch/MMCoconut2.png"),
+        "MMCyanTrim1.png" => include_bytes!("../../resources/images/memorymatch/MMCyanTrim1.png"),
+        "MMCyanTrim2.png" => include_bytes!("../../resources/images/memorymatch/MMCyanTrim2.png"),
+        "MMDiamondEgg1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMDiamondEgg1.png")
+        }
+        "MMDiamondEgg2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMDiamondEgg2.png")
+        }
+        "MMEmptyTile.png" => include_bytes!("../../resources/images/memorymatch/MMEmptyTile.png"),
+        "MMEnzyme1.png" => include_bytes!("../../resources/images/memorymatch/MMEnzyme1.png"),
+        "MMEnzyme2.png" => include_bytes!("../../resources/images/memorymatch/MMEnzyme2.png"),
+        "MMFieldDice1.png" => include_bytes!("../../resources/images/memorymatch/MMFieldDice1.png"),
+        "MMFieldDice2.png" => include_bytes!("../../resources/images/memorymatch/MMFieldDice2.png"),
+        "MMGingerbread1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMGingerbread1.png")
+        }
+        "MMGingerbread2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMGingerbread2.png")
+        }
+        "MMGlitter1.png" => include_bytes!("../../resources/images/memorymatch/MMGlitter1.png"),
+        "MMGlitter2.png" => include_bytes!("../../resources/images/memorymatch/MMGlitter2.png"),
+        "MMGlue1.png" => include_bytes!("../../resources/images/memorymatch/MMGlue1.png"),
+        "MMGlue2.png" => include_bytes!("../../resources/images/memorymatch/MMGlue2.png"),
+        "MMGoldEgg1.png" => include_bytes!("../../resources/images/memorymatch/MMGoldEgg1.png"),
+        "MMGoldEgg2.png" => include_bytes!("../../resources/images/memorymatch/MMGoldEgg2.png"),
+        "MMGumdrop1.png" => include_bytes!("../../resources/images/memorymatch/MMGumdrop1.png"),
+        "MMGumdrop2.png" => include_bytes!("../../resources/images/memorymatch/MMGumdrop2.png"),
+        "MMHardWax1.png" => include_bytes!("../../resources/images/memorymatch/MMHardWax1.png"),
+        "MMHardWax2.png" => include_bytes!("../../resources/images/memorymatch/MMHardWax2.png"),
+        "MMHoneysuckle1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMHoneysuckle1.png")
+        }
+        "MMHoneysuckle2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMHoneysuckle2.png")
+        }
+        "MMJellyBean1.png" => include_bytes!("../../resources/images/memorymatch/MMJellyBean1.png"),
+        "MMJellyBean2.png" => include_bytes!("../../resources/images/memorymatch/MMJellyBean2.png"),
+        "MMMagicBean1.png" => include_bytes!("../../resources/images/memorymatch/MMMagicBean1.png"),
+        "MMMagicBean2.png" => include_bytes!("../../resources/images/memorymatch/MMMagicBean2.png"),
+        "MMMicroConverter1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMMicroConverter1.png")
+        }
+        "MMMicroConverter2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMMicroConverter2.png")
+        }
+        "MMMoonCharm1.png" => include_bytes!("../../resources/images/memorymatch/MMMoonCharm1.png"),
+        "MMMoonCharm2.png" => include_bytes!("../../resources/images/memorymatch/MMMoonCharm2.png"),
+        "MMNeonberry1.png" => include_bytes!("../../resources/images/memorymatch/MMNeonberry1.png"),
+        "MMNeonberry2.png" => include_bytes!("../../resources/images/memorymatch/MMNeonberry2.png"),
+        "MMNightBell1.png" => include_bytes!("../../resources/images/memorymatch/MMNightBell1.png"),
+        "MMNightBell2.png" => include_bytes!("../../resources/images/memorymatch/MMNightBell2.png"),
+        "MMOil1.png" => include_bytes!("../../resources/images/memorymatch/MMOil1.png"),
+        "MMOil2.png" => include_bytes!("../../resources/images/memorymatch/MMOil2.png"),
+        "MMPineapple1.png" => include_bytes!("../../resources/images/memorymatch/MMPineapple1.png"),
+        "MMPineapple2.png" => include_bytes!("../../resources/images/memorymatch/MMPineapple2.png"),
+        "MMRedExtract1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMRedExtract1.png")
+        }
+        "MMRedExtract2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMRedExtract2.png")
+        }
+        "MMRoyalJelly1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMRoyalJelly1.png")
+        }
+        "MMRoyalJelly2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMRoyalJelly2.png")
+        }
+        "MMSilverEgg1.png" => include_bytes!("../../resources/images/memorymatch/MMSilverEgg1.png"),
+        "MMSilverEgg2.png" => include_bytes!("../../resources/images/memorymatch/MMSilverEgg2.png"),
+        "MMSmoothDice1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMSmoothDice1.png")
+        }
+        "MMSmoothDice2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMSmoothDice2.png")
+        }
+        "MMSoftWax1.png" => include_bytes!("../../resources/images/memorymatch/MMSoftWax1.png"),
+        "MMSoftWax2.png" => include_bytes!("../../resources/images/memorymatch/MMSoftWax2.png"),
+        "MMStarJelly1.png" => include_bytes!("../../resources/images/memorymatch/MMStarJelly1.png"),
+        "MMStarJelly2.png" => include_bytes!("../../resources/images/memorymatch/MMStarJelly2.png"),
+        "MMStinger1.png" => include_bytes!("../../resources/images/memorymatch/MMStinger1.png"),
+        "MMStinger2.png" => include_bytes!("../../resources/images/memorymatch/MMStinger2.png"),
+        "MMStrawberry1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMStrawberry1.png")
+        }
+        "MMStrawberry2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMStrawberry2.png")
+        }
+        "MMSunflowerSeed1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMSunflowerSeed1.png")
+        }
+        "MMSunflowerSeed2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMSunflowerSeed2.png")
+        }
+        "MMSuperSmoothie1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMSuperSmoothie1.png")
+        }
+        "MMSuperSmoothie2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMSuperSmoothie2.png")
+        }
+        "MMSwirledWax1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMSwirledWax1.png")
+        }
+        "MMSwirledWax2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMSwirledWax2.png")
+        }
+        "MMTicket1.png" => include_bytes!("../../resources/images/memorymatch/MMTicket1.png"),
+        "MMTicket2.png" => include_bytes!("../../resources/images/memorymatch/MMTicket2.png"),
+        "MMTitle.png" => include_bytes!("../../resources/images/memorymatch/MMTitle.png"),
+        "MMTitleWide.png" => include_bytes!("../../resources/images/memorymatch/MMTitleWide.png"),
+        "MMTreat1.png" => include_bytes!("../../resources/images/memorymatch/MMTreat1.png"),
+        "MMTreat2.png" => include_bytes!("../../resources/images/memorymatch/MMTreat2.png"),
+        "MMTropicalDrink1.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMTropicalDrink1.png")
+        }
+        "MMTropicalDrink2.png" => {
+            include_bytes!("../../resources/images/memorymatch/MMTropicalDrink2.png")
+        }
+        "ChickDead.png" => include_bytes!("../../resources/images/ChickDead.png"),
+        "ChickFled.png" => include_bytes!("../../resources/images/ChickFled.png"),
+        "blove.png" => include_bytes!("../../resources/images/blove.png"),
+        "crab.png" => include_bytes!("../../resources/images/crab.png"),
+        "king.png" => include_bytes!("../../resources/images/king.png"),
+        "kingfloor.png" => include_bytes!("../../resources/images/kingfloor.png"),
+        "mondo3.png" => include_bytes!("../../resources/images/mondo3.png"),
+        "mondobuff.png" => include_bytes!("../../resources/images/mondobuff.png"),
+        "tunnelbear.png" => include_bytes!("../../resources/images/tunnelbear.png"),
+        "tunnelbeardead.png" => include_bytes!("../../resources/images/tunnelbeardead.png"),
+        "tokenlink.png" => include_bytes!("../../resources/images/general/tokenlink.png"),
+        "keep.png" => include_bytes!("../../resources/images/general/keep.png"),
+        "gumdrops.png" => include_bytes!("../../resources/images/inventory/gumdrops.png"),
         _ => return None,
     })
 }
@@ -1449,6 +1643,130 @@ mod tests {
             "EndCraftR.png",
             "NoItems.png",
             "dialog.png",
+        ] {
+            assert!(decode_template(name).is_ok(), "{name}");
+        }
+        for name in [
+            "Chances1.png",
+            "Chances2.png",
+            "Chances3.png",
+            "Chances4.png",
+            "Chances5.png",
+            "Chances6.png",
+            "Chances7.png",
+            "Chances8.png",
+            "ChickDead.png",
+            "ChickFled.png",
+            "MMBlueExtract1.png",
+            "MMBlueExtract2.png",
+            "MMBlueberry1.png",
+            "MMBlueberry2.png",
+            "MMBorder.png",
+            "MMCloudVial1.png",
+            "MMCloudVial2.png",
+            "MMCoconut1.png",
+            "MMCoconut2.png",
+            "MMCyanTrim1.png",
+            "MMCyanTrim2.png",
+            "MMDiamondEgg1.png",
+            "MMDiamondEgg2.png",
+            "MMEmptyTile.png",
+            "MMEnzyme1.png",
+            "MMEnzyme2.png",
+            "MMFieldDice1.png",
+            "MMFieldDice2.png",
+            "MMGingerbread1.png",
+            "MMGingerbread2.png",
+            "MMGlitter1.png",
+            "MMGlitter2.png",
+            "MMGlue1.png",
+            "MMGlue2.png",
+            "MMGoldEgg1.png",
+            "MMGoldEgg2.png",
+            "MMGumdrop1.png",
+            "MMGumdrop2.png",
+            "MMHardWax1.png",
+            "MMHardWax2.png",
+            "MMHoneysuckle1.png",
+            "MMHoneysuckle2.png",
+            "MMJellyBean1.png",
+            "MMJellyBean2.png",
+            "MMMagicBean1.png",
+            "MMMagicBean2.png",
+            "MMMicroConverter1.png",
+            "MMMicroConverter2.png",
+            "MMMoonCharm1.png",
+            "MMMoonCharm2.png",
+            "MMNeonberry1.png",
+            "MMNeonberry2.png",
+            "MMNightBell1.png",
+            "MMNightBell2.png",
+            "MMOil1.png",
+            "MMOil2.png",
+            "MMPineapple1.png",
+            "MMPineapple2.png",
+            "MMRedExtract1.png",
+            "MMRedExtract2.png",
+            "MMRoyalJelly1.png",
+            "MMRoyalJelly2.png",
+            "MMSilverEgg1.png",
+            "MMSilverEgg2.png",
+            "MMSmoothDice1.png",
+            "MMSmoothDice2.png",
+            "MMSoftWax1.png",
+            "MMSoftWax2.png",
+            "MMStarJelly1.png",
+            "MMStarJelly2.png",
+            "MMStinger1.png",
+            "MMStinger2.png",
+            "MMStrawberry1.png",
+            "MMStrawberry2.png",
+            "MMSunflowerSeed1.png",
+            "MMSunflowerSeed2.png",
+            "MMSuperSmoothie1.png",
+            "MMSuperSmoothie2.png",
+            "MMSwirledWax1.png",
+            "MMSwirledWax2.png",
+            "MMTicket1.png",
+            "MMTicket2.png",
+            "MMTitle.png",
+            "MMTitleWide.png",
+            "MMTreat1.png",
+            "MMTreat2.png",
+            "MMTropicalDrink1.png",
+            "MMTropicalDrink2.png",
+            "blove.png",
+            "confirm_night_grass.png",
+            "confirm_night_snow.png",
+            "crab.png",
+            "gumdrops.png",
+            "keep.png",
+            "king.png",
+            "kingfloor.png",
+            "mondo3.png",
+            "mondobuff.png",
+            "day_ground.png",
+            "day_dande.png",
+            "day_stump.png",
+            "day_pa.png",
+            "day_clovb.png",
+            "day_beesmas.png",
+            "day_ant.png",
+            "night_grass.png",
+            "night_snow.png",
+            "passcooldown.png",
+            "passfull.png",
+            "passnone.png",
+            "tokenlink.png",
+            "tunnelbear.png",
+            "tunnelbearconfirm1.png",
+            "tunnelbearconfirm2.png",
+            "tunnelbearconfirm3.png",
+            "tunnelbeardead.png",
+            "vb_dead2.png",
+            "vb_dead3.png",
+            "vb_found2.png",
+            "vb_found3.png",
         ] {
             assert!(decode_template(name).is_ok(), "{name}");
         }

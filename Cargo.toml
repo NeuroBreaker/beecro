@@ -3,6 +3,8 @@ name = "beecro"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
+authors = ["NeuroBreaker"]
+repository = "https://github.com/NeuroBreaker/beecro"
 
 [dependencies]
 gtk4 = { version = "0.11.5" }

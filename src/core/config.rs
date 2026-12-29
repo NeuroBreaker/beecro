@@ -9,6 +9,7 @@ use anyhow::{Context, Result, anyhow};
 
 use super::{
     boost::BoostConfig,
+    collect::CollectConfig,
     env::runtime_dir,
     patterns::{PatternKind, PatternOptions, PatternSize},
     planters::PlanterConfig,
@@ -314,6 +315,8 @@ pub struct GatherConfig {
     pub planter: PlanterConfig,
     /// Natro Macro Boost-tab settings and runtime counters/timestamps.
     pub boost: BoostConfig,
+    /// Natro Macro Collect/Kill-tab settings and runtime timestamps.
+    pub collect: CollectConfig,
 }
 
 impl GatherConfig {
@@ -360,6 +363,7 @@ impl GatherConfig {
             custom_field_defaults: BTreeMap::new(),
             planter: PlanterConfig::default(),
             boost: BoostConfig::default(),
+            collect: CollectConfig::default(),
         }
     }
 
@@ -436,6 +440,11 @@ impl GatherConfig {
 
     pub fn with_boost(mut self, boost: BoostConfig) -> Self {
         self.boost = boost;
+        self
+    }
+
+    pub fn with_collect(mut self, collect: CollectConfig) -> Self {
+        self.collect = collect;
         self
     }
 
@@ -530,7 +539,7 @@ impl GatherConfig {
     /// [sprinkler] [sensitivity] [move_method] [hive_bees]
     /// [pattern_size] [pattern_reps] [facing_corner] [invert_fb] [invert_lr]
     /// [account] [return_method] [planter_settings] [rotation]
-    /// [field_defaults] [current_slot] [boost_settings]`.
+    /// [field_defaults] [current_slot] [boost_settings] [collect_settings]`.
     pub fn from_args() -> Result<Option<Self>> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let Some(position) = args.iter().position(|arg| arg == "--gather") else {
@@ -654,6 +663,10 @@ impl GatherConfig {
             Some(raw) => BoostConfig::decode(raw)?,
             None => BoostConfig::default(),
         };
+        let collect = match values.get(24) {
+            Some(raw) => CollectConfig::decode(raw)?,
+            None => CollectConfig::default(),
+        };
 
         let mut config = Self::new(
             account,
@@ -671,7 +684,8 @@ impl GatherConfig {
         .with_pattern_options(pattern_options)
         .with_ocr(ocr_enabled, ocr_interval_ms, full_percent)
         .with_planter(planter)
-        .with_boost(boost);
+        .with_boost(boost)
+        .with_collect(collect);
         if let Some(raw) = values.get(21) {
             config.custom_field_defaults = decode_custom_defaults(raw)?;
         }
@@ -723,6 +737,7 @@ impl GatherConfig {
             encode_custom_defaults(&self.custom_field_defaults),
             self.current_slot.to_string(),
             self.boost.encode(),
+            self.collect.encode(),
         ]
     }
 
@@ -743,7 +758,7 @@ impl GatherConfig {
     /// Settings as written to `control_path` by the GUI.
     pub fn control_line(&self) -> String {
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             self.base_speed,
             self.pattern.as_str(),
             self.hive_slot,
@@ -765,7 +780,8 @@ impl GatherConfig {
             self.planter.encode(),
             encode_rotation(&self.rotation),
             encode_custom_defaults(&self.custom_field_defaults),
-            self.boost.encode()
+            self.boost.encode(),
+            self.collect.encode()
         )
     }
 
@@ -817,6 +833,7 @@ impl GatherConfig {
         let mut merged = self.clone();
         if let Some(disk) = Self::load_settings_file(&path, account) {
             merged.boost.copy_counters_from(&disk.boost);
+            merged.collect.copy_counters_from(&disk.collect);
         }
         merged.save_settings_file(&path)
     }
@@ -827,6 +844,7 @@ impl GatherConfig {
         let path = Self::settings_path(account)?;
         let mut merged = Self::load_settings_file(&path, account).unwrap_or_else(|| self.clone());
         merged.boost.copy_runtime_from(&self.boost);
+        merged.collect.copy_runtime_from(&self.collect);
         merged.save_settings_file(&path)
     }
 
@@ -834,6 +852,7 @@ impl GatherConfig {
     pub fn merge_disk_boost_runtime(&mut self, account: u32) {
         if let Some(disk) = Self::load_settings(account) {
             self.boost.copy_runtime_from(&disk.boost);
+            self.collect.copy_runtime_from(&disk.collect);
         }
     }
 
@@ -921,6 +940,10 @@ impl GatherConfig {
             Some(raw) => BoostConfig::decode(raw).ok()?,
             None => BoostConfig::default(),
         };
+        let collect = match values.get("collect") {
+            Some(raw) => CollectConfig::decode(raw).ok()?,
+            None => CollectConfig::default(),
+        };
 
         let mut config = Self::new(
             account,
@@ -958,6 +981,7 @@ impl GatherConfig {
         )
         .with_planter(planter)
         .with_boost(boost)
+        .with_collect(collect)
         .with_custom_field_defaults(custom_field_defaults);
         config.until_mins = u32::try_from(number("until_mins", field_defaults.until_mins as u64)?)
             .ok()?
@@ -1035,6 +1059,7 @@ impl GatherConfig {
                 "custom_field_defaults = \"{}\"\n",
                 "planters = \"{}\"\n",
                 "boost = \"{}\"\n",
+                "collect = \"{}\"\n",
             ),
             self.base_speed,
             self.sensitivity,
@@ -1064,6 +1089,7 @@ impl GatherConfig {
             encode_custom_defaults(&self.custom_field_defaults),
             self.planter.encode(),
             self.boost.encode(),
+            self.collect.encode(),
         );
         fs::write(&temporary, text)
             .with_context(|| format!("could not write {}", temporary.display()))?;
@@ -1181,6 +1207,10 @@ impl GatherConfig {
             Some(raw) => BoostConfig::decode(raw)?,
             None => self.boost.clone(),
         };
+        let collect = match values.get(22) {
+            Some(raw) => CollectConfig::decode(raw)?,
+            None => self.collect.clone(),
+        };
         let previous_slot = usize::from(self.current_slot) % 3;
         let has_rotation = values.get(19).is_some();
 
@@ -1201,6 +1231,7 @@ impl GatherConfig {
         .with_ocr(ocr_enabled, ocr_interval_ms, full_percent)
         .with_planter(planter)
         .with_boost(boost)
+        .with_collect(collect)
         .with_custom_field_defaults(custom_field_defaults);
         if let Some(raw) = values.get(19) {
             next.rotation = decode_rotation(raw)?;
@@ -1590,6 +1621,54 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         original.save_settings_file(&path).unwrap();
+        assert_eq!(GatherConfig::load_settings_file(&path, 6), Some(original));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn collect_settings_round_trip_all_formats() {
+        let mut collect = crate::core::collect::CollectConfig::default();
+        collect.clock_check = false;
+        collect.mondo_buff_check = true;
+        collect.mondo_action = crate::core::collect::MondoAction::Kill;
+        collect.mondo_loot_direction = crate::core::collect::MondoLootDirection::Right;
+        collect.ant_pass_check = true;
+        collect.ant_pass_action = crate::core::collect::AntPassAction::Challenge;
+        collect.beesmas_active = true;
+        collect.normal_memory_match_check = true;
+        collect.match_ignores.set(0, 31);
+        collect.monster_respawn_time = 15;
+        collect.bugrun_spider_check = true;
+        collect.bugrun_spider_loot = true;
+        collect.bugrun_interrupt_check = true;
+        collect.king_beetle_check = true;
+        collect.king_beetle_amulet_mode = 3;
+        collect.snail_time = crate::core::collect::BossTime::Kill;
+        collect.input_snail_health = 42.5;
+        collect.chick_level = 19;
+        collect.chick_time = crate::core::collect::BossTime::Mins5;
+        collect.input_chick_health = 12.25;
+        collect.stinger_check = true;
+        collect.vb_last_killed = 1_700_000_000;
+        let original =
+            GatherConfig::new(6, String::new(), 28.0, PatternKind::Snake).with_collect(collect);
+
+        let args = original.cli_args();
+        let parsed = GatherConfig::from_helper_values(&args[1..]).unwrap();
+        assert_eq!(parsed, original);
+
+        let mut updated = GatherConfig::new(1, String::new(), 28.0, PatternKind::Snake);
+        updated.apply_control(&original.control_line()).unwrap();
+        assert_eq!(updated, original);
+
+        let path = std::env::temp_dir().join(format!(
+            "beecro-collect-test-{}/settings.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        original.save_settings_file(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("collect = \""));
         assert_eq!(GatherConfig::load_settings_file(&path, 6), Some(original));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

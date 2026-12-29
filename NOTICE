@@ -1,6 +1,9 @@
 Attribution
 ===========
 
+Beecro: https://github.com/NeuroBreaker/beecro
+Copyright (c) 2026 NeuroBreaker
+
 The movement patterns in src/core/patterns.rs (Snake, CornerXSnake, Lines,
 Squares, Diamonds, Fork, Auryn, Slimline, SuperCat, XSnake, e_lol; and the
 user pattern Kettle.ahk by Dully176) and the
@@ -61,13 +64,39 @@ gtb-mountain.ahk, gtc-coconutdis.ahk, gtc-stickerstack.ahk,
 gtc-stickerPrinter.ahk and the Sticker Stack/Printer logic from
 submacros/natro_macro.ahk.
 
-The embedded planter/menu/inventory/Blender/Shrine/Boost templates under
-resources/images are copied from Natro Macro's nm_image_assets (3Planters.PNG,
-planteralready.PNG, standing.png, e_button.png, general/{yes,no,e_button,
-itemmenu,questlog,beemenu,badgelist,settingsmenu,shopmenu,CancelCraft,
-EndCraftG,EndCraftR,NoItems,dialog,science,prompt_e_button}.png, blender/<Item>B.png,
-shrine/<Item>.png, inventory/{glitter,item,<Planter>}.png,
-boost/boost_*.png, stickerstack/*, stickerprinter/* and
-buffs/{buffdigit0..9,snowflake_identifier,whirligig}.png). When
-redistributing this project or a derivative work, comply with the GPL-3.0
-license terms.
+The Collect/Kill-tab settings, state, runtime actions and routes in
+src/core/collect.rs, src/core/collect_actions.rs, src/core/route.rs,
+src/core/ocr.rs, src/core/wayland.rs and src/ui/pages/collect.rs are adapted
+from Natro Macro's Collect/Kill tab and runtime: nm_Collect, nm_Clock, nm_Blender,
+nm_Ant, nm_RoboPass, nm_HoneyDis/TreatDis/BlueberryDis/StrawberryDis/CoconutDis/
+GlueDis/RoyalJellyDis, nm_Wreath, nm_Stockings, nm_Feast,
+nm_GingerbreadHouse, nm_SnowMachine, nm_Candles, nm_Samovar, nm_LidArt,
+nm_GummyBeacon, nm_RBPDelevel, nm_MemoryMatch, nm_SolveMemoryMatch,
+nm_Honeystorm, nm_HoneyLB, nm_StickerPrinter, nm_Bugrun, nm_Mondo, nm_Night,
+nm_confirmNight, nm_ViciousBee, nm_locateVB, nm_killVB, nm_VBCheck,
+nm_HealthDetection, nm_KillTimeEstimation, nm_AmuletPrompt, nm_FindItem,
+nm_Reset, nm_searchForE, nm_OpenChat, nm_loot, nm_activeHoney, nm_Move,
+nm_OpenMenu, nm_InventorySearch, nm_GoGather interrupt checks, the
+Collect/Kill UI handlers (nm_CollectKillButton, nm_MondoAction,
+nm_MondoLootDirection, nm_AntPassAction, nm_AntPassBuyCheck,
+nm_NightMemoryMatchCheck, nm_MemoryMatchOptions, nm_BugrunCheck,
+nm_MonsterRespawnTime, nm_saveStingers, nm_saveAmulet, nm_CocoCrabCheck,
+nm_setSnailHealth, nm_setChickHealth, nm_SnailTime, nm_ChickTime),
+lib/data/memorymatch.ahk and Natro's paths/gtc-*.ahk (Clock, Blender, antpass,
+robopass, dispensers, Beesmas, memory match, honeystorm, honeylb, wreath,
+stockings and related collect paths), plus Kill travel/attack sequences from
+nm_Bugrun, nm_Mondo and nm_ViciousBee.
+
+The embedded planter/menu/inventory/Blender/Shrine/Boost/Collect/Kill/Memory
+Match templates under resources/images are copied from Natro Macro's
+nm_image_assets (3Planters.PNG, planteralready.PNG, standing.png, e_button.png,
+general/{yes,no,e_button,itemmenu,questlog,beemenu,badgelist,settingsmenu,
+shopmenu,CancelCraft,EndCraftG,EndCraftR,NoItems,dialog,science,keep,tokenlink,
+prompt_e_button}.png, blender/<Item>B.png, shrine/<Item>.png,
+inventory/{glitter,item,gumdrops,<Planter>}.png, boost/boost_*.png,
+stickerstack/*, stickerprinter/*, collect/{passfull,passcooldown,passnone}.png,
+kill/*, memorymatch/*, night/*, ChickDead.png, ChickFled.png, crab.png,
+king.png, kingfloor.png, mondo3.png, mondobuff.png, tunnelbear.png,
+tunnelbeardead.png, blove.png and buffs/{buffdigit0..9,snowflake_identifier,
+whirligig}.png). When redistributing this project or a derivative work,
+comply with the GPL-3.0 license terms.
