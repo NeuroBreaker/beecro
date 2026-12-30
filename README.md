@@ -45,7 +45,7 @@ sudo pacman -S --needed rust pkgconf gtk4 libxkbcommon wayland \
     sway bwrap grim tesseract tesseract-data-eng
 # Install the Nightcap/mocktail client separately so `mocktail` is in PATH.
 
-git clone <repository-url>
+git clone https://github.com/NeuroBreaker/beecro.git
 cd beecro
 cargo build --release
 ./target/release/beecro
