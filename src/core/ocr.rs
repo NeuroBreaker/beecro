@@ -1248,8 +1248,8 @@ pub(crate) fn find_template_in_ppm(
     let max_x = region_right - template.width;
     let max_y = region_bottom - template.height;
     let matches_at = |x: usize, y: usize| -> bool {
-        let (_, _, anchor) = template.opaque[0];
-        let offset = (y * ppm.width + x) * 3;
+        let (anchor_x, anchor_y, anchor) = template.opaque[0];
+        let offset = ((y + anchor_y) * ppm.width + x + anchor_x) * 3;
         if ppm.pixels[offset].abs_diff(anchor[0]) > tolerance
             || ppm.pixels[offset + 1].abs_diff(anchor[1]) > tolerance
             || ppm.pixels[offset + 2].abs_diff(anchor[2]) > tolerance
@@ -1871,6 +1871,32 @@ mod tests {
         let tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t2\t1\t143\t562\t59\t15\t92\tPlastic\n5\t1\t1\t1\t2\t2\t210\t562\t63\t15\t92\tPlanter\n5\t1\t1\t1\t3\t1\t145\t600\t50\t15\t90\tOther\n";
         assert_eq!(find_line_in_tsv(tsv, "Plastic Planter"), Some((143, 562)));
         assert_eq!(find_line_in_tsv(tsv, "Heat-Treated Planter"), None);
+    }
+
+    #[test]
+    fn finds_template_with_transparent_top_left() {
+        let template = decode_template("itemmenu.png").unwrap();
+        let width = template.width + 40;
+        let height = template.height + 40;
+        let mut image = format!("P6\n{width} {height}\n255\n").into_bytes();
+        let data_start = image.len();
+        image.extend(std::iter::repeat_n(0_u8, width * height * 3));
+        for &(dx, dy, rgb) in &template.opaque {
+            let offset = data_start + ((20 + dy) * width + 10 + dx) * 3;
+            image[offset..offset + 3].copy_from_slice(&rgb);
+        }
+        let ppm = parse_ppm(&image).unwrap();
+        assert_eq!(
+            find_template_in_ppm(
+                &ppm,
+                "itemmenu.png",
+                SearchRegion::full(width, height),
+                0,
+                1
+            )
+            .unwrap(),
+            Some((10, 20))
+        );
     }
 
     #[test]

@@ -767,7 +767,7 @@ impl<'a> PlanterActions<'a> {
                     ocr::find_template_in_ppm(ppm, "standing.png", region, 30, 1)?.is_some(),
                 ))
             })?;
-            if !three {
+            if three {
                 if auto_mode {
                     self.reduce_max_allowed();
                 }
@@ -777,10 +777,10 @@ impl<'a> PlanterActions<'a> {
                 }
                 return Ok(PlaceOutcome::MaxPlanters);
             }
-            if !already {
+            if already {
                 return Ok(PlaceOutcome::AlreadyPlanter);
             }
-            if !standing {
+            if standing {
                 return Ok(PlaceOutcome::NotInField);
             }
         }
