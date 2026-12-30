@@ -1,6 +1,6 @@
 use crate::core::config::{FieldSlot, GatherConfig};
 use crate::core::ipc::focus_game;
-use crate::core::launch::{run_box, saved_display, saved_socket};
+use crate::core::launch::{close_all_sways, run_box, saved_display, saved_socket};
 use crate::core::patterns::{PatternKind, PatternOptions, PatternSize};
 use crate::core::route::{
     FieldKind, MoveMethod, ReturnMethod, RotateDirection, SprinklerKind, SprinklerLocation,
@@ -212,12 +212,14 @@ pub fn build_page(
     let pause_btn = Button::with_label("Pause");
     let stop_btn = Button::with_label("Stop");
     let connect_btn = Button::with_label("Connect");
+    let close_all_btn = Button::with_label("Close all");
 
     let controls = GtkBox::new(Horizontal, 12);
     controls.append(&start_btn);
     controls.append(&pause_btn);
     controls.append(&stop_btn);
     controls.append(&connect_btn);
+    controls.append(&close_all_btn);
 
     let initial = config.borrow().clone();
 
@@ -428,9 +430,18 @@ pub fn build_page(
             let current = config.borrow();
             let planter = current.planter.clone();
             let mut boost = current.boost.clone();
-            if let Some(disk) = GatherConfig::load_settings(account) {
+            let disk = GatherConfig::load_settings(account);
+            if let Some(disk) = &disk {
                 boost.copy_runtime_from(&disk.boost);
             }
+            let collect_cfg = disk
+                .as_ref()
+                .map(|disk| disk.collect.clone())
+                .unwrap_or_else(|| current.collect.clone());
+            let status_cfg = disk
+                .as_ref()
+                .map(|disk| disk.status.clone())
+                .unwrap_or_else(|| current.status.clone());
             let current_slot = {
                 let slot = current.current_slot.min(2) as usize;
                 if rotation[slot].field.is_some() {
@@ -453,6 +464,8 @@ pub fn build_page(
             )
             .with_planter(planter)
             .with_boost(boost)
+            .with_collect(collect_cfg)
+            .with_status(status_cfg)
             .with_custom_field_defaults(custom_defaults)
             .with_move_method(
                 move_method
@@ -653,6 +666,15 @@ pub fn build_page(
                 }
             }
         });
+    });
+
+    let close_all_status = status.clone();
+    close_all_btn.connect_clicked(move |_| match close_all_sways() {
+        Ok(closed) => close_all_status.set_text(&format!("Closed {closed} sway session(s)")),
+        Err(error) => {
+            log_error!(account, "failed to close sway sessions: {error:#}");
+            close_all_status.set_text("Close all failed");
+        }
     });
 
     // Start spawns a separate helper process. It connects to the nested

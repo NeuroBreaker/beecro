@@ -6,9 +6,9 @@ Bee Swarm Simulator macro for Linux.
 
 Beecro is **in active development** (version 0.1.0, pre-release alpha). There is
 no packaged release or installer yet; build it from source. The main gathering
-loop, field travel, planters, Boost and Collect/Kill features are implemented and
-ported from Natro Macro, but some tabs/features (Quests/Status/Misc placeholders
-and Natro's separate timer submacro) are not ported yet. Only
+loop, field travel, planters, Boost, Collect/Kill and Status features are
+implemented and ported from Natro Macro, but some tabs/features (Quests/Misc
+placeholders and Natro's separate timer submacro) are not ported yet. Only
 Linux Wayland setups have been tested, primarily Arch Linux with a 1920-wide
 BSS HUD at Display Scale 100%.
 
@@ -30,6 +30,7 @@ BSS HUD at Display Scale 100%.
   payloads are copied from `~/.local/share/mocktail/payloads/`
 - `grim` and `tesseract` with the `eng` traineddata (OCR, cannon/hive prompts
   and HUD template checks)
+- `curl` (Discord status webhook/bot delivery and Night Detection announcements)
 - `pipewire`/PulseAudio and a session D-Bus (used by the sandboxed game)
 
 All Rust crate dependencies are listed in `Cargo.toml` and locked in

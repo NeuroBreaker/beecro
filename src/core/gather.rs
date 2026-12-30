@@ -28,6 +28,7 @@ use super::planters::{PlanterMode, PlanterState};
 use super::route::{
     self, FieldKind, ReturnMethod, RotateDirection, SprinklerLocation, TravelAction,
 };
+use super::status;
 use super::wayland::{InputBackend, TapKey};
 use crate::{log_info, log_warn};
 
@@ -152,20 +153,34 @@ pub fn run(config: GatherConfig) -> Result<()> {
     let mut collect_runtime = CollectRuntime::default();
     let mut last_night_scan = Instant::now() - Duration::from_secs(10);
     let mut active_boost_override: Option<FieldKind> = None;
+    let mut idle_handled = false;
+    let mut stop_logged = false;
 
     announce(&config);
+    status::helper_begin(&mut config, true, false);
 
     while !stop.load(Ordering::Relaxed) {
         if idle.load(Ordering::Relaxed) {
+            if !idle_handled {
+                idle_handled = true;
+                let stopped = reset_route.load(Ordering::Relaxed);
+                stop_logged = stopped;
+                status::helper_idle(&mut config, stopped);
+            } else if reset_route.load(Ordering::Relaxed) && !stop_logged {
+                stop_logged = true;
+                status::helper_idle(&mut config, true);
+            }
             input.release_all()?;
             ocr.deactivate();
             speed.set_active(false);
             thread::sleep(Duration::from_millis(10));
             continue;
         }
+        idle_handled = false;
 
         if start_requested.swap(false, Ordering::Relaxed) {
             let reset_requested = reset_route.swap(false, Ordering::Relaxed);
+            stop_logged = false;
             let previous_effective = UserGatherSettings::from_config(&config);
             let previous_user = user_gather.clone();
             let rebuild = apply_control_file(&control_path, &mut config, reset_requested);
@@ -214,6 +229,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
             speed.set_active(true);
             boost_runtime.on_start(&config, reset_requested);
             field_started = Instant::now();
+            status::helper_begin(&mut config, reset_requested, pending_transition.is_none());
         }
 
         // A full backpack starts the return + travel sequence, and Pause in
@@ -223,6 +239,14 @@ pub fn run(config: GatherConfig) -> Result<()> {
             resume_step = None;
             ocr.deactivate();
             let rotated = pending_rotate_field;
+            if config.status.gather_start > 0 {
+                let reason = match kind {
+                    TransitionKind::BackpackFull => "Bag Limit",
+                    TransitionKind::FieldDone => "Time Limit",
+                    TransitionKind::StartAtField => "Interrupted",
+                };
+                status::end_gather(&mut config, reason);
+            }
 
             // Natro's priority loop runs Night/Mondo/Bugrun/Collect before
             // Boost/GoGather; collect actions may reset/travel on their own.
@@ -368,6 +392,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
                         "arrived at {}; gathering route reset",
                         config.field.label()
                     );
+                    status::begin_gather(&mut config);
                     continue;
                 }
                 TransitionResult::Interrupted => {
@@ -427,10 +452,18 @@ pub fn run(config: GatherConfig) -> Result<()> {
         let scan_now = Instant::now();
         if scan_now.duration_since(last_night_scan) >= Duration::from_secs(1) {
             last_night_scan = scan_now;
-            if let Err(error) =
-                update_night_detection(&config.display, &config.collect, &mut collect_runtime)
-            {
-                log_warn!(config.account, "night detection failed: {error:#}");
+            match update_night_detection(&config.display, &config.collect, &mut collect_runtime) {
+                Ok(true) => status::record_status(
+                    config.account,
+                    &config.display,
+                    &config.status,
+                    "Detected",
+                    "Night",
+                ),
+                Ok(false) => {}
+                Err(error) => {
+                    log_warn!(config.account, "night detection failed: {error:#}");
+                }
             }
         }
         let now_unix = unix_now();
@@ -724,6 +757,7 @@ pub fn run(config: GatherConfig) -> Result<()> {
     }
 
     ocr.deactivate();
+    status::helper_exit(&mut config);
     let _ = std::fs::remove_file(&control_path);
     input
         .release_all()
@@ -1745,12 +1779,13 @@ fn wait_for_conversion(
     if interrupted() {
         return Ok(true);
     }
+    status::begin_convert(config);
     if !config.ocr_enabled {
-        if !wait_interrupted(CONVERT_NO_OCR_WAIT, interrupted)
-            && let Some(hook) = convert_hook.as_mut()
-        {
+        let was_interrupted = wait_interrupted(CONVERT_NO_OCR_WAIT, interrupted);
+        if !was_interrupted && let Some(hook) = convert_hook.as_mut() {
             hook(input, config)?;
         }
+        status::end_convert(config, !was_interrupted);
         return Ok(interrupted());
     }
 
@@ -1804,6 +1839,7 @@ fn wait_for_conversion(
             config.field.label()
         );
     }
+    status::end_convert(config, finished);
     Ok(interrupted())
 }
 

@@ -15,7 +15,7 @@ use gtk4 as gtk;
 use crate::core::config::{DEFAULT_BASE_SPEED, GatherConfig};
 use crate::core::patterns::PatternKind;
 use crate::ui::pages::{
-    ConfigRef, boost, collect, gather, placeholder_page, planters, settings, timers,
+    ConfigRef, boost, collect, gather, placeholder_page, planters, settings, status, timers,
 };
 
 const APP_ID: &str = "io.github.beecro";
@@ -97,13 +97,7 @@ fn build_ui(app: &Application) {
             &planters::build_page(id, Rc::clone(&config), timer_window),
             Some(&name),
         );
-        account_stacks[5].add_named(
-            &placeholder_page(
-                "Status",
-                "Natro Macro's Status tab (macro state, status log, statistics and webhook settings) is not ported yet.",
-            ),
-            Some(&name),
-        );
+        account_stacks[5].add_named(&status::build_page(id, Rc::clone(&config)), Some(&name));
         account_stacks[6].add_named(
             &settings::build_page(base_speed, sensitivity, config, id),
             Some(&name),

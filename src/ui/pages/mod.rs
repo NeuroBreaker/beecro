@@ -3,6 +3,7 @@ pub mod collect;
 pub mod gather;
 pub mod planters;
 pub mod settings;
+pub mod status;
 pub mod timers;
 
 use std::{

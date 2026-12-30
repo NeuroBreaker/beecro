@@ -16,4 +16,5 @@ pub mod patterns;
 pub mod planter_actions;
 pub mod planters;
 pub mod route;
+pub mod status;
 pub mod wayland;

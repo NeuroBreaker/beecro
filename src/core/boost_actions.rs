@@ -29,6 +29,7 @@ use super::{
     },
     ocr::{self, Ppm, SearchRegion},
     route::{self, FieldKind, TravelAction},
+    status,
     wayland::{InputBackend, TapKey},
 };
 use crate::{log_info, log_warn};
@@ -48,6 +49,16 @@ pub(crate) fn save_boost_config(config: &GatherConfig) {
     if let Err(error) = config.save_settings_runtime(config.account) {
         log_warn!(config.account, "could not save boost settings: {error:#}");
     }
+}
+
+fn boost_status(config: &GatherConfig, state: &str, objective: &str) {
+    status::record_status(
+        config.account,
+        &config.display,
+        &config.status,
+        state,
+        objective,
+    );
 }
 
 fn region(x: i64, y: i64, width: usize, height: usize) -> SearchRegion {
@@ -498,6 +509,7 @@ impl BoostRuntime {
             field_boost_dice_boosted(&mut config.boost, field, now, &mut self.afb);
             save_boost_config(config);
             log_info!(config.account, "Field was Boosted: Dice");
+            boost_status(config, "Boosted", "Field was Boosted: Dice");
         }
         Ok(())
     }
@@ -537,6 +549,7 @@ impl BoostRuntime {
             }
             save_boost_config(config);
             log_info!(config.account, "Field was Boosted: Glitter");
+            boost_status(config, "Boosted", "Field was Boosted: Glitter");
         }
         Ok(true)
     }
@@ -654,6 +667,11 @@ impl BoostRuntime {
                 label,
                 if attempt > 1 { " (Attempt 2)" } else { "" }
             );
+            boost_status(
+                config,
+                "Traveling",
+                &format!("{}{}", label, if attempt > 1 { " (Attempt 2)" } else { "" }),
+            );
             if !reset_to_hive(input, &is_interrupted)? {
                 return Ok(None);
             }
@@ -721,6 +739,7 @@ impl BoostRuntime {
                 for candidate in fields {
                     if field_boost_check(&config.display, *candidate, 1)? {
                         log_info!(config.account, "Boosted {}", candidate.label());
+                        boost_status(config, "Boosted", &format!("{} Field", candidate.label()));
                         found = true;
                         break;
                     }
@@ -763,6 +782,7 @@ impl BoostRuntime {
         };
         self.afb.use_booster = false;
         log_info!(config.account, "Boosting Field: Booster");
+        boost_status(config, "Boosted", "Boosting Field: Booster");
         let is_interrupted = || interrupted(stop, idle);
         if self
             .use_booster_location(input, ocr, ocr_armed, config, speed, kind, stop, idle)?
@@ -779,6 +799,7 @@ impl BoostRuntime {
         field_boost_booster_result(&mut config.boost, field, boosted, now);
         if boosted {
             log_info!(config.account, "Field was Boosted: Booster");
+            boost_status(config, "Boosted", "Field was Boosted: Booster");
         }
         save_boost_config(config);
         Ok(true)
@@ -802,6 +823,7 @@ impl BoostRuntime {
             return Ok(false);
         };
         log_info!(config.account, "Using {} booster", kind.label());
+        boost_status(config, "Traveling", &format!("{} Booster", kind.label()));
         let used = self
             .use_booster_location(input, ocr, ocr_armed, config, speed, kind, stop, idle)?
             .unwrap_or(false);

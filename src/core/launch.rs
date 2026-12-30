@@ -180,6 +180,41 @@ fn wayland_sockets() -> Result<HashSet<String>> {
     Ok(sockets)
 }
 
+/// Ask every nested Sway session started by Beecro to exit and drop its saved
+/// state files, so the next Connect spawns a fresh compositor.
+pub fn close_all_sways() -> Result<usize> {
+    let dir = state_dir()?;
+    let mut sockets = Vec::new();
+    let mut state_files = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("sway-") && name.ends_with(".sock") {
+            if let Some(socket) = read_state(&path) {
+                sockets.push(socket);
+            }
+            state_files.push(path);
+        } else if name.starts_with("wayland-") && name.ends_with(".display") {
+            state_files.push(path);
+        }
+    }
+
+    let mut closed = 0;
+    for socket in sockets {
+        if is_alive(&socket)
+            && let Ok(mut stream) = connect_ipc(&socket)
+        {
+            let _ = sway_cmd(&mut stream, "exit");
+            closed += 1;
+        }
+    }
+    for path in state_files {
+        let _ = fs::remove_file(path);
+    }
+    Ok(closed)
+}
+
 /// Make sure a nested Sway with the game is running and remember both its IPC
 /// socket and its Wayland display name (the helper needs the latter).
 pub async fn run_box(account: u32) -> Result<()> {

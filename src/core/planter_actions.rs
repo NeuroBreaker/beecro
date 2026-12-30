@@ -168,6 +168,16 @@ impl<'a> PlanterActions<'a> {
         interrupted(self.stop, self.idle)
     }
 
+    fn status(&self, state: &str, objective: &str) {
+        super::status::record_status(
+            self.config.account,
+            &self.config.display,
+            &self.config.status,
+            state,
+            objective,
+        );
+    }
+
     fn wait_ms(&self, millis: u64) -> bool {
         let stop = self.stop;
         let idle = self.idle;
@@ -862,6 +872,10 @@ impl<'a> PlanterActions<'a> {
             estimate.harvest_interval_secs,
             estimate.est_percent
         );
+        self.status(
+            "Placing",
+            &format!("{} ({})", planter.label(), field.label()),
+        );
         Ok(())
     }
 
@@ -1272,6 +1286,10 @@ impl<'a> PlanterActions<'a> {
                     planter.label(),
                     field.label()
                 );
+                self.status(
+                    "Placing",
+                    &format!("{} ({})", planter.label(), field.label()),
+                );
                 let slot = &self.state.slots[slot_index];
                 if now - self.state.last_glitter >= 900 && slot.glitter_c > 0 && slot.glitter == 0 {
                     self.use_glitter(slot_index, true)?;
@@ -1570,6 +1588,8 @@ impl<'a> PlanterActions<'a> {
         let (Some(planter), Some(field)) = (slot.name, slot.field) else {
             return Ok(HarvestResult::Failed);
         };
+        let planter_label = format!("{} ({})", planter.label(), field.label());
+        self.status("Traveling", &planter_label);
         let gather_loot = if manual {
             self.config.planter.manual.gather_loot
         } else {
@@ -1673,6 +1693,7 @@ impl<'a> PlanterActions<'a> {
             }
         }
 
+        self.status("Collecting", &planter_label);
         let stop = self.stop;
         let idle = self.idle;
         let is_interrupted = || interrupted(stop, idle);
@@ -1720,6 +1741,8 @@ impl<'a> PlanterActions<'a> {
         }
         self.state.slots[slot_index].clear();
         self.mark_changed();
+        super::status::add_planter_collected(self.config.account, self.config);
+        self.status("Collected", &planter_label);
         log_info!(
             self.config.account,
             "harvested {} from {}",

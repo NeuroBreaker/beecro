@@ -276,9 +276,9 @@ pub(crate) fn update_night_detection(
     display: &str,
     config: &CollectConfig,
     runtime: &mut CollectRuntime,
-) -> Result<()> {
+) -> Result<bool> {
     if !config.stinger_check && !config.night_memory_match_check {
-        return Ok(());
+        return Ok(false);
     }
     let now = now_unix();
     let day_names = [
@@ -317,15 +317,17 @@ pub(crate) fn update_night_detection(
     let night = runtime.night_confidence >= 6
         || (runtime.last_night_detected > 0
             && now.saturating_sub(runtime.last_night_detected) < 300);
+    let mut just_detected = false;
     if night {
         runtime.night_confidence = 0;
         if runtime.last_night_detected == 0 || now.saturating_sub(runtime.last_night_detected) > 300
         {
             runtime.last_night_detected = now;
+            just_detected = true;
         }
         runtime.check_night = true;
     }
-    Ok(())
+    Ok(just_detected)
 }
 
 struct CollectActions<'a> {
@@ -1086,7 +1088,22 @@ impl<'a> CollectActions<'a> {
     }
 
     fn status(&self, state: &str, objective: &str) {
+        super::status::record_status(
+            self.config.account,
+            &self.config.display,
+            &self.config.status,
+            state,
+            objective,
+        );
         log_info!(self.config.account, "{state}: {objective}");
+    }
+
+    fn add_bug_kills(&mut self, count: i64) {
+        super::status::add_bug_kills(self.config.account, self.config, count);
+    }
+
+    fn add_boss_kill(&mut self) {
+        super::status::add_boss_kill(self.config.account, self.config);
     }
 
     fn tap(&mut self, key: TapKey, times: u8, hold_ms: u64) -> Result<bool> {
@@ -2679,7 +2696,10 @@ impl<'a> CollectActions<'a> {
     }
 
     fn update_night_detection(&mut self) -> Result<()> {
-        update_night_detection(&self.config.display, &self.config.collect, self.runtime)
+        if update_night_detection(&self.config.display, &self.config.collect, self.runtime)? {
+            self.status("Detected", "Night");
+        }
+        Ok(())
     }
 
     fn confirm_night(&mut self) -> Result<bool> {
@@ -2848,6 +2868,7 @@ impl<'a> CollectActions<'a> {
                 VbOutcome::Dead => {
                     self.status("Killed", &format!("Vicious Bee ({field_name})"));
                     self.config.collect.vb_last_killed = now_unix();
+                    super::status::add_vicious_kill(self.config.account, self.config);
                     self.save_config();
                     return Ok(true);
                 }
@@ -3091,6 +3112,7 @@ impl<'a> CollectActions<'a> {
         Ok(None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn kill_simple_bug(
         &mut self,
         outer: u32,
@@ -3099,6 +3121,7 @@ impl<'a> CollectActions<'a> {
         inner_sleep_ms: u64,
         zoom_out: bool,
         outer_sleep_ms: u64,
+        kills: i64,
     ) -> Result<bool> {
         if !self.tap(TapKey::PageUp, 4, 20)? {
             return Ok(false);
@@ -3153,6 +3176,7 @@ impl<'a> CollectActions<'a> {
             return Ok(false);
         }
         self.input.release_left_button()?;
+        self.add_bug_kills(kills);
         Ok(true)
     }
 
@@ -3197,7 +3221,7 @@ impl<'a> CollectActions<'a> {
                     continue;
                 };
                 self.status("Attacking", "Spider");
-                if !self.kill_simple_bug(30, 20, 0, 100, true, 0)? {
+                if !self.kill_simple_bug(30, 20, 0, 100, true, 0, 1)? {
                     return Ok(false);
                 }
                 success = true;
@@ -3280,7 +3304,7 @@ impl<'a> CollectActions<'a> {
                     self.status("Searching", "Ladybugs (Strawberry)");
                     if self.wait_for_health(20, 150, false)?.is_some() {
                         self.status("Attacking", "Ladybugs (Strawberry)");
-                        if !self.kill_simple_bug(10, 10, 5, 100, true, 0)? {
+                        if !self.kill_simple_bug(10, 10, 5, 100, true, 0, 2)? {
                             return Ok(false);
                         }
                         found = true;
@@ -3345,7 +3369,7 @@ impl<'a> CollectActions<'a> {
                 bypass = false;
                 if self.wait_for_health(20, 150, false)?.is_some() {
                     self.status("Attacking", "Ladybugs (Mushroom)");
-                    if !self.kill_simple_bug(10, 20, 10, 100, true, 0)? {
+                    if !self.kill_simple_bug(10, 20, 10, 100, true, 0, 1)? {
                         return Ok(false);
                     }
                     success = true;
@@ -3407,7 +3431,7 @@ impl<'a> CollectActions<'a> {
                 }
                 if self.wait_for_health(20, 150, false)?.is_some() {
                     self.status("Attacking", "Clover");
-                    if !self.kill_simple_bug(10, 10, 0, 250, false, 0)? {
+                    if !self.kill_simple_bug(10, 10, 0, 250, false, 0, 2)? {
                         return Ok(false);
                     }
                     success = true;
@@ -3488,7 +3512,7 @@ impl<'a> CollectActions<'a> {
                 }
                 if self.wait_for_health(20, 150, false)?.is_some() {
                     self.status("Attacking", "Blue Flower");
-                    if !self.kill_simple_bug(12, 20, 10, 100, true, 0)? {
+                    if !self.kill_simple_bug(12, 20, 10, 100, true, 0, 1)? {
                         return Ok(false);
                     }
                     success = true;
@@ -3533,7 +3557,7 @@ impl<'a> CollectActions<'a> {
                     }
                     if self.wait_for_health(20, 150, false)?.is_some() {
                         self.status("Attacking", "Bamboo");
-                        if !self.kill_simple_bug(15, 20, 10, 100, true, 0)? {
+                        if !self.kill_simple_bug(15, 20, 10, 100, true, 0, 2)? {
                             return Ok(false);
                         }
                         success = true;
@@ -3627,7 +3651,7 @@ impl<'a> CollectActions<'a> {
                 }
                 if self.wait_for_health(20, 150, false)?.is_some() {
                     self.status("Attacking", "Pineapple");
-                    if !self.kill_simple_bug(20, 20, 10, 100, true, 250)? {
+                    if !self.kill_simple_bug(20, 20, 10, 100, true, 250, 2)? {
                         return Ok(false);
                     }
                     success = true;
@@ -3735,6 +3759,7 @@ impl<'a> CollectActions<'a> {
                         return Ok(false);
                     }
                     self.config.collect.last_bugrun_werewolf = now_unix();
+                    self.add_bug_kills(1);
                     self.save_config();
                     if self.config.collect.bugrun_werewolf_loot {
                         self.input.hold_left_button()?;
@@ -3793,7 +3818,7 @@ impl<'a> CollectActions<'a> {
                     }
                     if self.wait_for_health(20, 200, false)?.is_some() {
                         self.status("Attacking", "Pine Tree");
-                        if !self.kill_simple_bug(20, 10, 5, 100, true, 0)? {
+                        if !self.kill_simple_bug(20, 10, 5, 100, true, 0, 2)? {
                             return Ok(false);
                         }
                         success = true;
@@ -3907,6 +3932,7 @@ impl<'a> CollectActions<'a> {
                             return Ok(false);
                         }
                         self.config.collect.last_bugrun_scorpions = now_unix();
+                        self.add_bug_kills(2);
                         self.save_config();
                         if self.config.collect.bugrun_scorpions_loot {
                             self.input.hold_left_button()?;
@@ -4166,6 +4192,7 @@ impl<'a> CollectActions<'a> {
                 self.save_config();
             }
             if tb_dead {
+                self.add_boss_kill();
                 self.status("Looting", "Tunnel Bear");
                 let loot = vec![
                     act_move(ACT_FWD, scaled_move_ms(base_speed, 12_000.0)),
@@ -4407,6 +4434,7 @@ impl<'a> CollectActions<'a> {
                     self.input.release_left_button()?;
                     ok?;
                 }
+                self.add_boss_kill();
                 self.config.collect.last_king_beetle = now_unix();
                 self.save_config();
                 break;
@@ -4528,6 +4556,7 @@ impl<'a> CollectActions<'a> {
                 self.status("Missing", "Stump Snail");
             }
             if ss_dead {
+                self.add_boss_kill();
                 self.status("Looting", "Stump Snail");
                 self.config.collect.last_stump_snail = now_unix();
                 self.config.collect.input_snail_health = 100.0;
@@ -4659,6 +4688,7 @@ impl<'a> CollectActions<'a> {
             }
             if cc_dead {
                 self.status("Defeated", "Commando Chick");
+                self.add_boss_kill();
                 self.config.collect.last_commando = now_unix();
                 self.config.collect.input_chick_health = 100.0;
                 self.runtime.initial_chick_health = None;
@@ -4781,6 +4811,7 @@ impl<'a> CollectActions<'a> {
             }
             if dead {
                 self.status("Defeated", "Coco Crab");
+                self.add_boss_kill();
                 self.status("Looting", "Coco Crab");
                 for direction in [
                     ACT_RIGHT, ACT_LEFT, ACT_RIGHT, ACT_LEFT, ACT_RIGHT, ACT_LEFT,

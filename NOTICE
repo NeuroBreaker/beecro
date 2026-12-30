@@ -87,6 +87,14 @@ robopass, dispensers, Beesmas, memory match, honeystorm, honeylb, wreath,
 stockings and related collect paths), plus Kill travel/attack sequences from
 nm_Bugrun, nm_Mondo and nm_ViciousBee.
 
+The Status-tab state, statistics formatting, status log, Discord settings and
+webhook/bot delivery, screenshot/ping filters and Night Detection announcement
+in src/core/status.rs, src/ui/pages/status.rs and the Status hooks throughout
+the macro are adapted from Natro Macro's submacros/Status.ahk,
+submacros/natro_macro.ahk (`nm_setStatus`, `nm_setStats`, `nm_ResetTotalStats`,
+`nm_ResetSessionStats`, `nm_WebhookGUI`, `nm_NightAnnouncementGUI` and the stat
+increment callbacks) and lib/Discord.ahk.
+
 The embedded planter/menu/inventory/Blender/Shrine/Boost/Collect/Kill/Memory
 Match templates under resources/images are copied from Natro Macro's
 nm_image_assets (3Planters.PNG, planteralready.PNG, standing.png, e_button.png,
@@ -97,6 +105,6 @@ inventory/{glitter,item,gumdrops,<Planter>}.png, boost/boost_*.png,
 stickerstack/*, stickerprinter/*, collect/{passfull,passcooldown,passnone}.png,
 kill/*, memorymatch/*, night/*, ChickDead.png, ChickFled.png, crab.png,
 king.png, kingfloor.png, mondo3.png, mondobuff.png, tunnelbear.png,
-tunnelbeardead.png, blove.png and buffs/{buffdigit0..9,snowflake_identifier,
-whirligig}.png). When redistributing this project or a derivative work,
+tunnelbeardead.png, blove.png, status/moon.png and
+buffs/{buffdigit0..9,snowflake_identifier,whirligig}.png). When redistributing this project or a derivative work,
 comply with the GPL-3.0 license terms.

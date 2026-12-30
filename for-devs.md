@@ -174,10 +174,12 @@ HUD at Display Scale 100% as the rest of the macro and require `grim`.
 The main window mirrors Natro Macro's tab layout: **Gather**, **Collect/Kill**
 (with Collect/Kill sub-tabs), **Boost**, **Quests**, **Planters**, **Status**,
 **Settings**, **Misc** and **Credits**. The Boost tab is ported as described
-above (including the Sticker printer controls in its Stickers group), and the
-**Collect/Kill** tab ports Natro's Collect and Kill sub-tabs (see below); the
-remaining not-yet-ported Quests/Status/Misc tabs are present as placeholders so
-the structure matches Natro while the remaining features are ported.
+above (including the Sticker printer controls in its Stickers group), the
+**Collect/Kill** tab ports Natro's Collect and Kill sub-tabs (see below), and
+the **Status** tab ports Natro's Status Log, Total/Session statistics and
+Discord Integration settings. The remaining not-yet-ported Quests/Misc tabs
+are present as placeholders so the structure matches Natro while the remaining
+features are ported.
 
 Blender slots are configured on **Collect/Kill → Collect**, and Wind Shrine
 slots on **Boost**, exactly as in Natro Macro. **Planters** has the **Show
@@ -307,6 +309,35 @@ shares Natro's Collect/Boost behavior with Boost Chaser (enabling it from
 Boost Chaser enables the Collect checkbox, and Boost Chaser handles the
 Coconut trip while active).
 
+## Status
+
+The **Status** page mirrors Natro Macro's Status tab: a 15-line **Status Log**
+with the **Reverse Order** toggle, a **Stats** group with **Total** and
+**Session** columns plus the **Reset** button (resets Total, like
+`nm_ResetTotalStats`), and a **Discord Integration** group with **Change
+Discord Settings**. The log starts at `Startup: UI` and records Natro-style
+`State: Objective` entries for GUI actions, helper Start/Pause/Stop, field
+arrival/end, backpack conversion, Boost/Collect/Kill actions, planters, Vicious
+Bee/Boss/Bug kills and night detection. Status log lines are shared through
+`$XDG_RUNTIME_DIR/beecro/status-<account>.log` while the Statistics live in the
+account settings `[Status]`/`status` token. Statistics follow Natro's durations
+(`hh:mm:ss`), session reset on Start (including Start after Stop), active
+runtime/gather/convert accounting, and ViciousKills/BossKills/BugKills/
+PlantersCollected counters; QuestsComplete and Disconnects stay at `0` until
+those features exist.
+
+**Change Discord Settings** opens Natro's webhook/bot settings: Webhook URL or
+Bot Token, Main/Report channel IDs and command User ID in Bot mode, screenshot
+filters (Critical, Amulet, Machine, Balloon, Vicious Bee, Death, Planter, Honey,
+Honey Update, Debugging), ping filters (Critical Error, Disconnect, Game
+Frozen, Phantom, Unexpected Death, Emergency Balloon) and the **Night Detection
+Announcement** dialog (Enabled, Name, Ping ID, Webhook and an optional Server
+Link used for the announcement URL). Status messages are sent through `curl`
+with Natro's embed colors, message escaping, screenshot attachments and ping
+conditions; Bot mode posts to the configured channels but does not poll
+Discord for chat commands yet. Night announcements are posted to their own
+webhook with the embedded Natro moon icon when `Detected: Night` is emitted.
+
 ## Sprinklers
 
 Choose **Sprinkler** on the Gather page. After reaching the field, and before
@@ -421,7 +452,7 @@ beecro --gather <WAYLAND_DISPLAY> <base_speed> <pattern> \
        [sensitivity] [move_method] [hive_bees] [pattern_size] [pattern_reps] \
        [facing_corner] [invert_fb] [invert_lr] [account] [return_method] \
        [planter_settings] [rotation] [field_defaults] [current_slot] \
-       [boost_settings] [collect_settings]
+       [boost_settings] [collect_settings] [status_settings]
 ```
 
 For example, `beecro --gather wayland-1 32.2 Snake 6 5000 100 off
@@ -445,11 +476,12 @@ are `Walk` (default) and `Reset`; the optional comma-separated
 `planter_settings` token is the encoded planter configuration written by the
 **Planters** page (omitted means planter mode Off with Natro's defaults); the
 final optional `rotation`, `field_defaults`, `current_slot`,
-`boost_settings` and `collect_settings` tokens are the encoded three-row Gather
-rotation, saved per-field defaults, active rotation row, Boost-tab
-settings/counters and Collect/Kill settings/counters written by the **Gather**,
-**Boost** and **Collect/Kill** pages (omitted means one row built from the
-fields above and Natro's Boost/Collect defaults).
+`boost_settings`, `collect_settings` and `status_settings` tokens are the
+encoded three-row Gather rotation, saved per-field defaults, active rotation
+row, Boost-tab settings/counters, Collect/Kill settings/counters and Status-tab
+statistics/Discord settings written by the **Gather**, **Boost**,
+**Collect/Kill** and **Status** pages (omitted means one row built from the
+fields above and Natro's Boost/Collect/Status defaults).
 
 Log lines are written to stderr with a local timestamp, level and account
 scope, for example:

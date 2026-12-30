@@ -17,6 +17,7 @@ use super::{
         FieldDefaults, FieldKind, FieldRouteOptions, MoveMethod, ReturnMethod, RotateDirection,
         SprinklerKind, SprinklerLocation,
     },
+    status::StatusConfig,
 };
 
 /// BSS has six hive slots. Slot 6 is the default used by Natro Macro.
@@ -317,6 +318,8 @@ pub struct GatherConfig {
     pub boost: BoostConfig,
     /// Natro Macro Collect/Kill-tab settings and runtime timestamps.
     pub collect: CollectConfig,
+    /// Natro Macro Status-tab settings, statistics and runtime timers.
+    pub status: StatusConfig,
 }
 
 impl GatherConfig {
@@ -364,6 +367,7 @@ impl GatherConfig {
             planter: PlanterConfig::default(),
             boost: BoostConfig::default(),
             collect: CollectConfig::default(),
+            status: StatusConfig::default(),
         }
     }
 
@@ -445,6 +449,11 @@ impl GatherConfig {
 
     pub fn with_collect(mut self, collect: CollectConfig) -> Self {
         self.collect = collect;
+        self
+    }
+
+    pub fn with_status(mut self, status: StatusConfig) -> Self {
+        self.status = status;
         self
     }
 
@@ -539,7 +548,8 @@ impl GatherConfig {
     /// [sprinkler] [sensitivity] [move_method] [hive_bees]
     /// [pattern_size] [pattern_reps] [facing_corner] [invert_fb] [invert_lr]
     /// [account] [return_method] [planter_settings] [rotation]
-    /// [field_defaults] [current_slot] [boost_settings] [collect_settings]`.
+    /// [field_defaults] [current_slot] [boost_settings] [collect_settings]
+    /// [status_settings]`.
     pub fn from_args() -> Result<Option<Self>> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let Some(position) = args.iter().position(|arg| arg == "--gather") else {
@@ -667,6 +677,10 @@ impl GatherConfig {
             Some(raw) => CollectConfig::decode(raw)?,
             None => CollectConfig::default(),
         };
+        let status = match values.get(25) {
+            Some(raw) => StatusConfig::decode(raw)?,
+            None => StatusConfig::default(),
+        };
 
         let mut config = Self::new(
             account,
@@ -685,7 +699,8 @@ impl GatherConfig {
         .with_ocr(ocr_enabled, ocr_interval_ms, full_percent)
         .with_planter(planter)
         .with_boost(boost)
-        .with_collect(collect);
+        .with_collect(collect)
+        .with_status(status);
         if let Some(raw) = values.get(21) {
             config.custom_field_defaults = decode_custom_defaults(raw)?;
         }
@@ -738,6 +753,7 @@ impl GatherConfig {
             self.current_slot.to_string(),
             self.boost.encode(),
             self.collect.encode(),
+            self.status.encode(),
         ]
     }
 
@@ -758,7 +774,7 @@ impl GatherConfig {
     /// Settings as written to `control_path` by the GUI.
     pub fn control_line(&self) -> String {
         format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
             self.base_speed,
             self.pattern.as_str(),
             self.hive_slot,
@@ -781,7 +797,8 @@ impl GatherConfig {
             encode_rotation(&self.rotation),
             encode_custom_defaults(&self.custom_field_defaults),
             self.boost.encode(),
-            self.collect.encode()
+            self.collect.encode(),
+            self.status.encode()
         )
     }
 
@@ -834,6 +851,19 @@ impl GatherConfig {
         if let Some(disk) = Self::load_settings_file(&path, account) {
             merged.boost.copy_counters_from(&disk.boost);
             merged.collect.copy_counters_from(&disk.collect);
+            merged.status = disk.status;
+        }
+        merged.save_settings_file(&path)
+    }
+
+    /// Saves the Status page's settings and reset statistics while preserving
+    /// helper-owned Boost/Collect runtime fields.
+    pub fn save_status_settings(&self, account: u32) -> Result<()> {
+        let path = Self::settings_path(account)?;
+        let mut merged = self.clone();
+        if let Some(disk) = Self::load_settings_file(&path, account) {
+            merged.boost.copy_counters_from(&disk.boost);
+            merged.collect.copy_counters_from(&disk.collect);
         }
         merged.save_settings_file(&path)
     }
@@ -848,11 +878,28 @@ impl GatherConfig {
         merged.save_settings_file(&path)
     }
 
+    /// Saves helper-owned Status statistics/timers while preserving GUI
+    /// Discord settings and log order.
+    pub fn save_settings_status_runtime(&self, account: u32) -> Result<()> {
+        let path = Self::settings_path(account)?;
+        let mut merged = Self::load_settings_file(&path, account).unwrap_or_else(|| self.clone());
+        merged.status.copy_runtime_from(&self.status);
+        merged.save_settings_file(&path)
+    }
+
     /// Merges helper-owned Boost runtime fields from disk into this config.
     pub fn merge_disk_boost_runtime(&mut self, account: u32) {
         if let Some(disk) = Self::load_settings(account) {
             self.boost.copy_runtime_from(&disk.boost);
             self.collect.copy_runtime_from(&disk.collect);
+            self.status.copy_runtime_from(&disk.status);
+        }
+    }
+
+    /// Merges helper-owned Status statistics/timers from disk.
+    pub fn merge_disk_status_runtime(&mut self, account: u32) {
+        if let Some(disk) = Self::load_settings(account) {
+            self.status.copy_runtime_from(&disk.status);
         }
     }
 
@@ -944,6 +991,10 @@ impl GatherConfig {
             Some(raw) => CollectConfig::decode(raw).ok()?,
             None => CollectConfig::default(),
         };
+        let status = match values.get("status") {
+            Some(raw) => StatusConfig::decode(raw).ok()?,
+            None => StatusConfig::default(),
+        };
 
         let mut config = Self::new(
             account,
@@ -982,6 +1033,7 @@ impl GatherConfig {
         .with_planter(planter)
         .with_boost(boost)
         .with_collect(collect)
+        .with_status(status)
         .with_custom_field_defaults(custom_field_defaults);
         config.until_mins = u32::try_from(number("until_mins", field_defaults.until_mins as u64)?)
             .ok()?
@@ -1060,6 +1112,7 @@ impl GatherConfig {
                 "planters = \"{}\"\n",
                 "boost = \"{}\"\n",
                 "collect = \"{}\"\n",
+                "status = \"{}\"\n",
             ),
             self.base_speed,
             self.sensitivity,
@@ -1090,6 +1143,7 @@ impl GatherConfig {
             self.planter.encode(),
             self.boost.encode(),
             self.collect.encode(),
+            self.status.encode(),
         );
         fs::write(&temporary, text)
             .with_context(|| format!("could not write {}", temporary.display()))?;
@@ -1211,6 +1265,10 @@ impl GatherConfig {
             Some(raw) => CollectConfig::decode(raw)?,
             None => self.collect.clone(),
         };
+        let status = match values.get(23) {
+            Some(raw) => StatusConfig::decode(raw)?,
+            None => self.status.clone(),
+        };
         let previous_slot = usize::from(self.current_slot) % 3;
         let has_rotation = values.get(19).is_some();
 
@@ -1232,6 +1290,7 @@ impl GatherConfig {
         .with_planter(planter)
         .with_boost(boost)
         .with_collect(collect)
+        .with_status(status)
         .with_custom_field_defaults(custom_field_defaults);
         if let Some(raw) = values.get(19) {
             next.rotation = decode_rotation(raw)?;
@@ -1669,6 +1728,80 @@ mod tests {
         original.save_settings_file(&path).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("collect = \""));
+        assert_eq!(GatherConfig::load_settings_file(&path, 6), Some(original));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn status_settings_round_trip_all_formats() {
+        let mut status = crate::core::status::StatusConfig {
+            log_reverse: true,
+            total_runtime: 1234,
+            session_runtime: 56,
+            total_gather_time: 78,
+            total_convert_time: 90,
+            total_vicious_kills: 1,
+            session_vicious_kills: 2,
+            total_boss_kills: 3,
+            session_boss_kills: 4,
+            total_bug_kills: 5,
+            session_bug_kills: 6,
+            total_planters_collected: 7,
+            session_planters_collected: 8,
+            total_quests_complete: 9,
+            session_quests_complete: 10,
+            total_disconnects: 11,
+            session_disconnects: 12,
+            discord_mode: crate::core::status::DiscordMode::Bot,
+            discord_check: true,
+            webhook: "https://discord.com/api/webhooks/1/abc?x=y;z".to_owned(),
+            bot_token: "abc.def_ghi".to_owned(),
+            main_channel_check: false,
+            main_channel_id: "123456789012345678".to_owned(),
+            report_channel_check: false,
+            report_channel_id: "123456789012345679".to_owned(),
+            discord_uid: "&123456789012345678".to_owned(),
+            discord_uid_commands: "&123456789012345679".to_owned(),
+            honey_ss_check: true,
+            unexpected_death_ping_check: true,
+            night_announcement_check: true,
+            night_announcement_name: "Tester".to_owned(),
+            night_announcement_ping_id: "&123456789012345678".to_owned(),
+            night_announcement_webhook: "https://discord.com/api/webhooks/2/xyz".to_owned(),
+            priv_server: "https://www.roblox.com/games/1537690962/?privateServerLinkCode=abc"
+                .to_owned(),
+            macro_start: 1_700_000_000,
+            gather_start: 1_700_000_001,
+            convert_start: 1_700_000_002,
+            ..crate::core::status::StatusConfig::default()
+        };
+        status.log_reverse = true;
+        let original =
+            GatherConfig::new(6, String::new(), 28.0, PatternKind::Snake).with_status(status);
+
+        let args = original.cli_args();
+        assert_eq!(args.len(), 27);
+        let parsed = GatherConfig::from_helper_values(&args[1..]).unwrap();
+        assert_eq!(parsed, original);
+        let mut legacy = args[1..].to_vec();
+        legacy.pop();
+        assert_eq!(
+            GatherConfig::from_helper_values(&legacy).unwrap().status,
+            crate::core::status::StatusConfig::default()
+        );
+
+        let mut updated = GatherConfig::new(1, String::new(), 28.0, PatternKind::Snake);
+        updated.apply_control(&original.control_line()).unwrap();
+        assert_eq!(updated, original);
+
+        let path = std::env::temp_dir().join(format!(
+            "beecro-status-test-{}/settings.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        original.save_settings_file(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("status = \""));
         assert_eq!(GatherConfig::load_settings_file(&path, 6), Some(original));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
